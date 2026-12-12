@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-title Power Pages Mission Control
+title PortalScope - Power Pages Column Inspector
 
 pushd "%~dp0"
 if errorlevel 1 goto :folder_error
@@ -27,7 +27,7 @@ node.exe tools\setup.mjs
 if errorlevel 1 goto :failed
 
 echo.
-echo Starting Mission Control. Leave this window open while you use the cockpit.
+echo Starting or reopening PortalScope. Leave the server window open while you use the cockpit.
 node.exe cli.ts serve --port 0 --open
 if errorlevel 1 goto :failed
 
@@ -36,7 +36,7 @@ exit /b 0
 
 :failed
 echo.
-echo Mission Control could not start. Review the message above.
+echo PortalScope could not start. Review the message above.
 pause
 popd
 exit /b 1

@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { Engine, evidenceFor, OperationError, syntheticSource } from "./engine.ts";
@@ -15,27 +15,86 @@ import { journeySchema, monitorSchema, redact, resolutionSchema, summarize, targ
 import type { Capability, Target } from "./types.ts";
 
 const uuid = z.string().uuid();
-async function lock(directory: string): Promise<() => Promise<void>> {
+const lockSchema = z.object({ pid: z.number().int().positive(), nonce: uuid });
+const connectionSchema = lockSchema.extend({
+  origin: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
+    .refine(value => Number(value.slice(value.lastIndexOf(":") + 1)) <= 65535),
+  accessKey: z.string().min(24).regex(/^\S+$/),
+});
+
+export async function runningCockpit(directory: string): Promise<{ origin: string; launchUrl: string } | undefined> {
+  let text: string;
+  try { text = await readFile(join(directory, "server.lock"), "utf8"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  let value: unknown;
+  try { value = JSON.parse(text) as unknown; }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new Error("The private launch record is invalid. Stop and restart the instance from its launcher.");
+    throw error;
+  }
+  const identity = lockSchema.safeParse(value);
+  if (!identity.success) throw new Error("The private launch record is invalid. Stop and restart the instance from its launcher.");
+  try { process.kill(identity.data.pid, 0); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return undefined;
+    throw error;
+  }
+  const connection = connectionSchema.safeParse(value);
+  if (!connection.success) throw new Error("This instance has no valid private launch record. If it predates recovery support, stop and restart its launcher once; otherwise wait for startup and retry.");
+  const response = await fetch(`${connection.data.origin}/api/instance`, {
+    headers: { Authorization: `Bearer ${connection.data.accessKey}` },
+    redirect: "error", signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error("The recorded instance could not authenticate. Stop and restart its launcher.");
+  const verified = z.object({ nonce: uuid }).safeParse(await response.json());
+  if (!verified.success || verified.data.nonce !== connection.data.nonce) {
+    throw new Error("The recorded instance identity does not match. Stop and restart its launcher.");
+  }
+  return { origin: connection.data.origin,
+    launchUrl: `${connection.data.origin}/#${new URLSearchParams({ key: connection.data.accessKey })}` };
+}
+
+async function lock(directory: string) {
   const path = join(directory, "server.lock");
   const nonce = randomUUID();
   const content = JSON.stringify({ pid: process.pid, nonce });
   try { await writeFile(path, content, { flag: "wx", mode: 0o600 }); }
   catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    const previous = z.object({ pid: z.number().int().positive(), nonce: z.string().uuid() })
-      .parse(JSON.parse(await readFile(path, "utf8")) as unknown);
+    const previous = lockSchema.parse(JSON.parse(await readFile(path, "utf8")) as unknown);
+    let stale = false;
     try { process.kill(previous.pid, 0); }
     catch (probe) {
       if (!(probe instanceof Error && "code" in probe && probe.code === "ESRCH")) throw probe;
-      await unlink(path);
-      await writeFile(path, content, { flag: "wx", mode: 0o600 });
-      return async () => { await unlink(path); };
+      stale = true;
     }
-    throw new Error("A cockpit already owns this data directory. Use that instance or a different COCKPIT_DATA_DIR.");
+    if (!stale) {
+      throw new Error("A cockpit already owns this data directory. Use npm run kit -- open with the same --data-dir to reopen it.");
+    }
+    await unlink(path);
+    await writeFile(path, content, { flag: "wx", mode: 0o600 });
   }
-  return async () => {
-    const current = z.object({ nonce: z.string() }).passthrough().parse(JSON.parse(await readFile(path, "utf8")) as unknown);
-    if (current.nonce === nonce) await unlink(path);
+  return {
+    nonce,
+    publish: async (origin: string, accessKey: string) => {
+      const temporary = `${path}.${nonce}.tmp`;
+      try {
+        await writeFile(temporary, JSON.stringify({ pid: process.pid, nonce, origin, accessKey }), { flag: "wx", mode: 0o600 });
+        await rename(temporary, path);
+      } finally {
+        try { await unlink(temporary); }
+        catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        }
+      }
+    },
+    release: async () => {
+      const current = lockSchema.parse(JSON.parse(await readFile(path, "utf8")) as unknown);
+      if (current.nonce === nonce) await unlink(path);
+    },
   };
 }
 async function body(request: IncomingMessage): Promise<unknown> {
@@ -64,7 +123,8 @@ export interface ServerOptions {
 export async function startCockpit(options: ServerOptions) {
   const store = new Store(options.dataDirectory ?? process.env.COCKPIT_DATA_DIR ?? defaultDataDirectory(options.root));
   await store.initialize();
-  const release = await lock(store.directory);
+  const instance = await lock(store.directory);
+  const release = instance.release;
   const previousAzureDirectory = process.env.AZURE_CONFIG_DIR;
   const azureDirectory = previousAzureDirectory ?? join(store.directory, "azure-cli");
   await mkdir(azureDirectory, { recursive: true, mode: 0o700 });
@@ -97,12 +157,19 @@ export async function startCockpit(options: ServerOptions) {
       const url = new URL(request.url ?? "/", origin);
       const path = url.pathname;
       if (path === "/health" && request.method === "GET") return json(response, 200, { status: "ready", service: "power-pages-cockpit" });
+      if (path === "/disclaimer" && request.method === "GET") {
+        const notice = await readFile(resolve(options.root, "DISCLAIMER.md"), "utf8");
+        response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" });
+        return response.end(notice);
+      }
       if (path.startsWith("/api/")) {
         const supplied = Buffer.from(request.headers.authorization?.replace(/^Bearer /, "") ?? "");
         if (supplied.length !== token.length || !timingSafeEqual(supplied, token)) throw new OperationError("Unlock the cockpit with its local access key.", 401);
         const allowedOrigins = [origin, `http://localhost:${port}`];
         if (process.env.COCKPIT_DEV === "1") allowedOrigins.push("http://127.0.0.1:5173", "http://localhost:5173");
         if (request.headers.origin && !allowedOrigins.includes(request.headers.origin)) throw new OperationError("Cross-origin cockpit requests are forbidden.", 403);
+        if (path === "/api/instance" && request.method === "GET") return json(response, 200, { nonce: instance.nonce });
         if (path === "/api/state" && request.method === "GET") return json(response, 200, {
           targets: await store.targets(), missions: (await store.missions()).slice(0, 50).map(summarize),
           profiles: await store.profiles(), journeys: await store.journeys(),
@@ -253,6 +320,7 @@ export async function startCockpit(options: ServerOptions) {
     if (!address || typeof address === "string") throw new Error("Cockpit could not establish its loopback listener.");
     origin = `http://127.0.0.1:${address.port}`;
     await engine.recover();
+    await instance.publish(origin, key);
   } catch (error) {
     server.close();
     await release();

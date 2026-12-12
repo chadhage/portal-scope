@@ -33,8 +33,8 @@ function prepare() {
     writeFileSync(stamp, signature);
   }
 
-  console.log("Building Mission Control...");
-  if (npm("run build") !== 0) throw new Error("The build failed. Review the errors above before starting Mission Control again.");
+  console.log("Building PortalScope...");
+  if (npm("run build") !== 0) throw new Error("The build failed. Review the errors above before starting PortalScope again.");
 
   console.log("Checking Chromium for browser verification...");
   if (npm("run browsers:install") !== 0) {

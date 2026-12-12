@@ -1,4 +1,10 @@
-# Power Pages Mission Control
+# PortalScope — Power Pages Column Inspector
+
+![PortalScope logo](./assets/portalscope-logo.svg)
+
+PortalScope uses the violet-to-indigo accent colors in [Microsoft's official Power Pages icon](https://learn.microsoft.com/en-us/power-platform/guidance/icons); the PortalScope logo artwork itself is original.
+
+> **Disclaimer:** Use at your own risk. This is an independent project, not an official or Microsoft-supported product. It is provided "AS IS" without warranties. Read the [full disclaimer](./DISCLAIMER.md) before use or distribution.
 
 A local browser cockpit for investigating Power Pages Web API column allow lists. It combines website-scoped Dataverse inventory, source analysis, proposed changes, and scoped verification. Live changes require an external, authorized process.
 
@@ -22,12 +28,32 @@ No live model or acquisition path has been qualified. Incomplete discovery, meta
 
 ### Windows quick start
 
-1. If you downloaded a ZIP, right-click it and choose **Extract All**. Open the extracted folder containing [Start Mission Control.cmd](<./Start Mission Control.cmd>). If you cloned the project, open the clone folder instead.
+1. If you downloaded a ZIP, right-click it and choose **Extract All**. Open the extracted folder containing [Start PortalScope.cmd](<./Start PortalScope.cmd>). If you cloned the project, open the clone folder instead.
 2. Install [Node.js 24 LTS](https://nodejs.org/en/download) if you don't have a supported version. Use your organization's approved software portal if required. Node.js includes npm.
-3. Double-click **Start Mission Control.cmd**. Keep the window open. The launcher installs dependencies when needed, builds the app, attempts to set up Chromium for browser verification, and opens the cockpit in your default browser on an available local port. Initial setup needs access to the configured npm registry and, for Chromium, the Playwright download service.
+3. Double-click **Start PortalScope.cmd**. Keep the window open. The launcher installs dependencies when needed, builds the app, attempts to set up Chromium for browser verification, and opens the cockpit in your default browser on an available local port. Initial setup needs access to the configured npm registry and, for Chromium, the Playwright download service.
 4. Choose **Try synthetic mission** for a first run. You don't need Git, Azure CLI, or a Power Platform sign-in for training.
 
-If the browser doesn't open, paste the **complete private URL** printed in the launcher window into your browser. Don't share it: the URL contains your local access key. If Chromium can't be downloaded, you can still use synthetic training; rerun the launcher when the download is available to enable browser verification. If setup fails, the window stays open with the error. For another session, close the previous launcher with `Ctrl+C` and double-click it again.
+If the browser doesn't open, paste the **complete private URL** printed in the launcher window into your browser. Don't share it: the URL contains your local access key. If Chromium can't be downloaded, you can still use synthetic training; rerun the launcher when the download is available to enable browser verification. If setup fails, the window stays open with the error. To reopen an existing instance, use the recovery instructions below. Close the original server with `Ctrl+C` when finished.
+
+### Recover a locked tab
+
+You do not need to memorize the access key. For an instance started by the Windows launcher, reopen **Start PortalScope.cmd** from the same checkout. It verifies and reopens the existing instance without starting a second server.
+
+From a terminal in the project folder, use:
+
+```powershell
+npm run kit -- open
+```
+
+For a custom state directory, supply the same directory shown in the original server terminal:
+
+```powershell
+npm run kit -- open --data-dir "C:\private\power-pages-state"
+```
+
+This opens a new tab using the private launch URL. The key stays in that tab's session storage, not permanent browser storage. If automatic browser opening fails, the command prints the full private URL to paste instead. Keep it private.
+
+Instances started before recovery support was added need a one-time stop/restart with the same state directory. If no instance is running, start the launcher; if one is still starting, wait and retry.
 
 ### Manual setup
 
@@ -57,6 +83,10 @@ npm start
 Open the complete loopback URL printed in the terminal. It includes a private access key in the URL fragment; the frontend removes the fragment and keeps the key in that browser tab's session storage. Do not share the launch URL or expose the server through a tunnel/reverse proxy.
 
 The cockpit uses a [Fluent Design 2](https://fluent2.microsoft.design/) visual style. It starts in your system's light or dark theme; the header lets you switch themes on both the unlock screen and the dashboard.
+
+A compact disclaimer remains visible below every tool screen and inside dialogs without covering controls. **Full disclaimer** opens the repository's complete notice in a separate tab, including before unlocking.
+
+The footer also shows a **Build** identifier. It is a fingerprint of the source and dependency manifest used when the UI was built: unchanged inputs produce the same identifier across rebuilds. Compare it with the identifier from a trusted current build; it does not check for updates automatically. After updating source, rebuild and restart the server, then refresh the page. The identifier describes the built UI's source snapshot, not a separately verified running backend.
 
 `npm start` builds the frontend and starts the server at `http://127.0.0.1:4173`. Choose **Try synthetic mission** to run the real workflow against fabricated inputs without contacting an environment. Review its before/after plan, approve the simulation, and inspect verification and downloadable evidence.
 
@@ -163,6 +193,7 @@ Weighted readiness: **52.5/100**. Synthetic and mocked checks do not earn live-e
 
 History, downloaded sources, and private browser sessions live outside the workspace, under your user-local `PowerPagesCockpit` directory. The server prints the exact per-workspace directory.
 
+- The private `server.lock` contains the running instance identity and access key for local reopen recovery. Never share it. It is removed on normal shutdown; stale records are replaced on the next start. Local recovery verifies the key and instance identity before opening a URL and never publishes the key through an HTTP endpoint.
 - Cookies/tokens are excluded from the state API and downloaded evidence.
 - Evidence can contain organization URLs, setting values, logical names, role metadata, and source paths. Review and sanitize before sharing.
 - Store no credentials in journey steps or target fields; use private sign-in/session capture.
@@ -185,6 +216,7 @@ History, downloaded sources, and private browser sessions live outside the works
 | `npm run typecheck` | Check TypeScript without emitting files. |
 | `npm start` | Build and start the private local browser cockpit on port 4173 by default. |
 | `npm run kit -- serve --port 0 --open` | Start a built cockpit on an available loopback port and open the default browser on Windows. |
+| `npm run kit -- open [--data-dir <directory>]` | Verify and reopen the running private instance without memorizing a key or restarting the server. |
 | `npm run build` | Emit backend modules/declarations and build the React frontend under `dist`. |
 | `npm test` | Run Node unit/integration tests; no real environment required. |
 | `npm run runtime` | Run Chromium cockpit and in-memory portal tests; no tenant required. |
@@ -216,6 +248,7 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 ## Troubleshooting
 
 - **TypeScript fails to run directly:** check `node --version` against the declared engine range and rerun `npm ci` if dependencies are missing.
+- **Tab locked or access key lost:** use the [local reopen command](#recover-a-locked-tab) with the same state directory; do not delete or edit the lock file to bypass access checks.
 - **Collection cannot authenticate:** sign in to the cockpit's Azure CLI profile and confirm Dataverse access in the selected tenant.
 - **Automatic source download unavailable:** acquire the correct site/application source independently and select its local directory.
 - **View configuration blocks:** supply observed version evidence and confirm an active public `Power Pages Web API Columns` view on site version 9.8.8.x or later.

@@ -11,5 +11,7 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 .cockpit/
+server.lock
+server.lock.*.tmp
 *-manifest.yml
 !manifest.yml

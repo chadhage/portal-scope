@@ -8,6 +8,8 @@ import {
 import type { CockpitState, Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
 
+declare const __PORTALSCOPE_BUILD__: string;
+
 const icons = {
   radar: "M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l8-8M12 11v2M11 12h2",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -31,8 +33,15 @@ function Icon({ name, size = 18, spinning = false }: { name: keyof typeof icons;
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={spinning ? "spinner" : undefined}><path d={icons[name]} /></svg>;
 }
 function Brand() {
-  return <div className="brand"><div className="brand-mark"><Icon name="radar" size={20} /></div>
-    <div><strong>Mission Control</strong><small>Power Pages operations</small></div></div>;
+  return <div className="brand"><div className="brand-mark"><svg width="26" height="26" viewBox="0 0 48 48" fill="none"
+    stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M7 6h27a4 4 0 0 1 4 4v23a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4Z" />
+    <path d="M3 15h35M17 15v20M27 15v20M9 21h3m8 0h3m8 0h2M9 27h3m8 0h3m8 0h2M9 33h3m8 0h3" />
+    <circle cx="34" cy="34" r="11" fill="var(--surface)" />
+    <path d="m34 34 5-7-3 9-7 4 5-6Z" fill="currentColor" />
+    <circle cx="34" cy="34" r="1.5" fill="currentColor" stroke="none" />
+  </svg></div>
+    <div><strong>PortalScope</strong><small>Power Pages column audit</small></div></div>;
 }
 const keyName = "power-pages-cockpit-key";
 class ApiError extends Error {
@@ -58,6 +67,14 @@ function Badge({ value }: { value: string }) {
     /VERIFIED|PASS|READY|ANONYMOUS/.test(value) ? "good" : /SYNTHETIC|REVIEWED/.test(value) ? "accent" : "";
   return <span className={`badge ${mood}`}>{value.replaceAll("_", " ")}</span>;
 }
+function DisclaimerNotice() {
+  return <footer className="site-disclaimer" aria-label="Project disclaimer">
+    <span>AS IS. No warranties. Use at your own risk.</span>
+    <span>Independent; not Microsoft-supported.</span>
+    <a href="/disclaimer" target="_blank" rel="noopener noreferrer">Full disclaimer</a>
+    <span className="build-id" title="Source fingerprint of this UI build">Build {__PORTALSCOPE_BUILD__}</span>
+  </footer>;
+}
 function Modal({ open, title, close, children }: { open: boolean; title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -66,7 +83,7 @@ function Modal({ open, title, close, children }: { open: boolean; title: string;
   }, [open]);
   return <dialog ref={ref} onCancel={close} aria-label={title}><div className="dialog-header"><h2>{title}</h2>
     <button className="icon-button ghost" aria-label="Close dialog" onClick={close}><Icon name="x" /></button></div>
-    <div className="dialog-body">{children}</div></dialog>;
+    <div className="dialog-body">{children}</div><DisclaimerNotice /></dialog>;
 }
 function Panel({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode }) {
   return <section className="panel"><div className="panel-header"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</div>{children}</section>;
@@ -124,9 +141,18 @@ export function App() {
   }
 
   useEffect(() => {
-    const key = new URLSearchParams(location.hash.slice(1)).get("key");
-    if (key) { sessionStorage.setItem(keyName, key); history.replaceState(null, "", location.pathname + location.search); }
-    setUnlocked(!!sessionStorage.getItem(keyName));
+    const unlockFromUrl = () => {
+      const key = new URLSearchParams(location.hash.slice(1)).get("key");
+      if (key) {
+        sessionStorage.setItem(keyName, key);
+        history.replaceState(null, "", location.pathname + location.search);
+        setError("");
+      }
+      setUnlocked(!!sessionStorage.getItem(keyName));
+    };
+    unlockFromUrl();
+    window.addEventListener("hashchange", unlockFromUrl);
+    return () => window.removeEventListener("hashchange", unlockFromUrl);
   }, []);
   useEffect(() => {
     if (!unlocked) return;
@@ -195,21 +221,25 @@ export function App() {
       document.documentElement.dataset.theme = next ? "dark" : "light";
     }}><Icon name={dark ? "sun" : "moon"} /></button>;
 
-  if (!unlocked) return <div className="login">
+  if (!unlocked) return <div className="app-frame"><div className="login">
     <header className="topbar"><Brand />{themeToggle}</header>
     <main className="login-content"><section className="panel login-card" aria-labelledby="unlock-title">
       <div className="login-icon"><Icon name="lock" size={24} /></div>
       <h1 id="unlock-title">Unlock your local cockpit</h1>
-      <p>Enter the private access key from the server terminal, or open the full launch URL printed there.</p>
+      <p>No key to remember. If you started with <strong>Start PortalScope.cmd</strong>, reopen it from the same checkout to unlock the running instance.</p>
+      <div className="unlock-recovery"><p>Or run this from the project folder:</p><code>npm run kit -- open</code>
+        <p>If the instance uses a custom state directory, add the same <code>--data-dir</code> shown in its server terminal. This reopens the private launch URL; it does not restart the server or connect to a live environment.</p></div>
       {error && <div role="alert" className="banner error"><Icon name="alert" /><span>{error}</span></div>}
-      <form onSubmit={event => { event.preventDefault(); sessionStorage.setItem(keyName, get(new FormData(event.currentTarget), "key")); setUnlocked(true); }}>
+      <details className="manual-unlock"><summary>Enter a private key manually</summary>
+        <p className="small muted">Use the key or full private launch URL printed in the server terminal. Never share it.</p>
+        <form onSubmit={event => { event.preventDefault(); sessionStorage.setItem(keyName, get(new FormData(event.currentTarget), "key")); setUnlocked(true); }}>
         <Field name="key" title="Local access key" type="password" required /><button className="primary"><Icon name="lock" />Unlock cockpit</button>
-      </form>
+      </form></details>
       <p className="login-note"><Icon name="shield" size={16} />Unlocking does not connect to a live environment.</p>
     </section></main>
-  </div>;
+  </div><DisclaimerNotice /></div>;
 
-  return <div className="shell"><aside className="sidebar"><Brand />
+  return <div className="app-frame"><div className="shell"><aside className="sidebar"><Brand />
     <div><p className="eyebrow nav-label">Operations</p><nav className="nav" aria-label="Operations">{nav.map(item =>
       <button key={item.id} className={tab === item.id ? "active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}><Icon name={item.icon} />{item.name}
         {item.id === "calls" && (current?.exceptions ?? 0) > 0 && <span className="count">{current?.exceptions}</span>}</button>)}</nav></div>
@@ -529,5 +559,5 @@ export function App() {
         <label className="checkbox"><input name="isolated" type="checkbox" />I authorize the configured interactive steps using isolated nonproduction records. Production permits navigation and assertions only.</label>
         <div className="form-footer"><button type="button" onClick={() => setJourneyModal(false)}>Cancel</button><button className="primary" disabled={!!busy}>Save reusable journey</button></div></form>}
     </Modal>
-  </div>;
+  </div><DisclaimerNotice /></div>;
 }

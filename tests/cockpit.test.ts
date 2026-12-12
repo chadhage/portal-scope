@@ -11,7 +11,7 @@ import { inventory, sha } from "../fixtures/factory.ts";
 import { Engine, evidenceFor, syntheticSource } from "../cockpit/engine.ts";
 import { Runtime } from "../cockpit/runtime.ts";
 import { Store } from "../cockpit/store.ts";
-import { startCockpit } from "../cockpit/server.ts";
+import { runningCockpit, startCockpit } from "../cockpit/server.ts";
 import { missionSchema, targetInputSchema } from "../cockpit/types.ts";
 import type { RuntimeCheck, Target } from "../cockpit/types.ts";
 import { writeSetting } from "../cockpit/write.ts";
@@ -294,6 +294,11 @@ test("cockpit API requires its local key, rejects cross-origin mutation, and doe
   t.after(async () => { await cockpit.close(); await rm(root, { recursive: true, force: true }); });
   assert.equal((await fetch(`${cockpit.origin}/health`)).status, 200);
   assert.equal((await fetch(`${cockpit.origin}/api/state`)).status, 401);
+  assert.equal((await fetch(`${cockpit.origin}/api/instance`)).status, 401);
+  const notice = await fetch(`${cockpit.origin}/disclaimer`);
+  assert.equal(notice.status, 200);
+  assert.match(notice.headers.get("content-type") ?? "", /^text\/plain/);
+  assert.equal(await notice.text(), await readFile("DISCLAIMER.md", "utf8"));
   const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
   const denied = await fetch(`${cockpit.origin}/api/missions`, { method: "POST", headers: { ...headers, Origin: "https://unrelated.example.invalid" }, body: '{"synthetic":true}' });
   assert.equal(denied.status, 403);
@@ -308,4 +313,54 @@ test("cockpit API requires its local key, rejects cross-origin mutation, and doe
   assert.equal(text.includes(key), false);
   const record = await readFile(join(root, "missions", `${identity.id}.json`), "utf8");
   assert.match(record, /"mode": "synthetic"/);
+});
+
+test("local reopen verifies the private record and never returns the access key through HTTP", async t => {
+  const root = await mkdtemp(join(tmpdir(), "power-pages-cockpit-reopen-"));
+  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: root, toolCapabilities: [] });
+  t.after(async () => { await cockpit.close(); await rm(root, { recursive: true, force: true }); });
+  const filename = join(root, "server.lock");
+  const original = await readFile(filename, "utf8");
+  const record = z.object({ nonce: z.string().uuid(), origin: z.string(), accessKey: z.string() }).passthrough().parse(JSON.parse(original));
+  const running = await runningCockpit(root);
+  assert.ok(running);
+  assert.equal(running.origin, cockpit.origin);
+  assert.equal(new URLSearchParams(new URL(running.launchUrl).hash.slice(1)).get("key"), cockpit.accessKey);
+  const response = await fetch(`${cockpit.origin}/api/instance`, { headers: { Authorization: `Bearer ${cockpit.accessKey}` } });
+  const text = await response.text();
+  assert.equal(response.status, 200);
+  assert.equal(text.includes(cockpit.accessKey), false);
+  assert.equal(JSON.parse(text).nonce, record.nonce);
+  try {
+    await writeFile(filename, JSON.stringify({ ...record, origin: "https://unrelated.example.invalid" }));
+    await assert.rejects(runningCockpit(root), /no valid private launch record/);
+    await writeFile(filename, JSON.stringify({ ...record, accessKey: "0".repeat(64) }));
+    await assert.rejects(runningCockpit(root), /could not authenticate/);
+    await writeFile(filename, JSON.stringify({ ...record, nonce: randomUUID() }));
+    await assert.rejects(runningCockpit(root), /identity does not match/);
+  } finally {
+    await writeFile(filename, original);
+  }
+  await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: root, toolCapabilities: [] }), /already owns/);
+  assert.equal(await readFile(filename, "utf8"), original);
+  const wrongPort = Number(new URL(cockpit.origin).port) === 65535 ? 65534 : 65535;
+  await assert.rejects(promisify(execFile)(process.execPath,
+    ["cli.ts", "serve", "--open", "--port", String(wrongPort), "--data-dir", root], { cwd: resolve(".") }), /already has an instance on/);
+});
+
+test("a stopped instance has no reopen record and stale locks can be replaced", async t => {
+  const root = await directory(t);
+  assert.equal(await runningCockpit(root), undefined);
+  let exitedPid: number | undefined;
+  await new Promise<void>((resolveExit, reject) => {
+    const child = execFile(process.execPath, ["-e", ""], error => error ? reject(error) : resolveExit());
+    exitedPid = child.pid;
+  });
+  assert.ok(exitedPid);
+  await writeFile(join(root, "server.lock"), JSON.stringify({ pid: exitedPid, nonce: randomUUID() }));
+  assert.equal(await runningCockpit(root), undefined);
+  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: root, toolCapabilities: [] });
+  await cockpit.close();
+  assert.equal(await runningCockpit(root), undefined);
+  await assert.rejects(promisify(execFile)(process.execPath, ["cli.ts", "open", "--data-dir", root], { cwd: resolve(".") }), /No running PortalScope instance/);
 });

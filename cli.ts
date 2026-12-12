@@ -5,38 +5,56 @@ import { parseArgs, promisify } from "node:util";
 import { z } from "zod";
 import { Engine, evidenceFor } from "./cockpit/engine.ts";
 import { Store, defaultDataDirectory } from "./cockpit/store.ts";
-import { startCockpit } from "./cockpit/server.ts";
+import { runningCockpit, startCockpit } from "./cockpit/server.ts";
 import { sha256 } from "./cockpit/source.ts";
 import { missionSchema, redact } from "./cockpit/types.ts";
 
+async function openBrowser(launchUrl: string): Promise<void> {
+  if (process.platform !== "win32") {
+    console.warn("Automatic browser launch is available on Windows only. Open the private URL above.");
+    return;
+  }
+  try {
+    await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'; $url = $env:MISSION_CONTROL_LAUNCH_URL; Remove-Item Env:MISSION_CONTROL_LAUNCH_URL; Start-Process -FilePath $url"],
+      { env: { ...process.env, MISSION_CONTROL_LAUNCH_URL: launchUrl }, windowsHide: true, timeout: 10000 });
+  } catch (error) {
+    const detail = error instanceof Error && "code" in error ? ` (${error.code})` : "";
+    console.warn(`Could not open the default browser${detail}. Open the private URL above.`);
+  }
+}
+
 async function main(): Promise<void> {
   const [command = "serve", ...args] = process.argv.slice(2);
-  if (command === "serve") {
+  if (command === "serve" || command === "open") {
     const { values } = parseArgs({ args, options: { port: { type: "string" }, "data-dir": { type: "string" }, open: { type: "boolean" } } });
+    if (command === "open" && (values.port !== undefined || values.open !== undefined)) {
+      throw new Error("Usage: npm run kit -- open [--data-dir <private-state-directory>]");
+    }
     const port = values.port === undefined ? undefined : z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(65535)).parse(values.port);
+    const directory = new Store(values["data-dir"] ?? process.env.COCKPIT_DATA_DIR ?? defaultDataDirectory(resolve("."))).directory;
+    if (command === "open" || values.open) {
+      const running = await runningCockpit(directory);
+      if (running) {
+        if (port !== undefined && port !== 0 && new URL(running.origin).port !== String(port)) {
+          throw new Error(`This data directory already has an instance on ${running.origin}. Reopen it with npm run kit -- open or stop its launcher before changing ports.`);
+        }
+        console.log(`Reopening PortalScope\n${running.launchUrl}\nPrivate mission data: ${directory}\nKeep the local access key private.`);
+        await openBrowser(running.launchUrl);
+        return;
+      }
+      if (command === "open") throw new Error("No running PortalScope instance was found in this data directory. Start its launcher, or supply the same --data-dir used to start it.");
+    }
     const cockpit = await startCockpit({
       root: resolve("."), ...(port !== undefined ? { port } : {}),
-      ...(values["data-dir"] ? { dataDirectory: values["data-dir"] } : {}),
+      dataDirectory: directory,
     });
     const launchUrl = `${cockpit.origin}/#${new URLSearchParams({ key: cockpit.accessKey })}`;
-    console.log(`Power Pages Mission Control\n${launchUrl}\nPrivate mission data: ${cockpit.store.directory}\nKeep the local access key private.`);
+    console.log(`PortalScope — Power Pages Column Inspector\n${launchUrl}\nPrivate mission data: ${cockpit.store.directory}\nKeep the local access key private.`);
     const shutdown = () => { void cockpit.close().then(() => process.exit(0), error => { console.error(redact(String(error))); process.exit(1); }); };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
-    if (values.open) {
-      if (process.platform !== "win32") {
-        console.warn("Automatic browser launch is available on Windows only. Open the private URL above.");
-      } else {
-        try {
-          await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-            "$ErrorActionPreference = 'Stop'; $url = $env:MISSION_CONTROL_LAUNCH_URL; Remove-Item Env:MISSION_CONTROL_LAUNCH_URL; Start-Process -FilePath $url"],
-            { env: { ...process.env, MISSION_CONTROL_LAUNCH_URL: launchUrl }, windowsHide: true, timeout: 10000 });
-        } catch (error) {
-          const detail = error instanceof Error && "code" in error ? ` (${error.code})` : "";
-          console.warn(`Could not open the default browser${detail}. Open the private URL above.`);
-        }
-      }
-    }
+    if (values.open) await openBrowser(launchUrl);
     return;
   }
   if (command === "demo") {
@@ -65,6 +83,6 @@ async function main(): Promise<void> {
       notice: "This verifies file integrity only, not the current environment or an independent deployment attestation." }, null, 2));
     return;
   }
-  throw new Error("Usage: npm run kit -- <serve|demo|verify>");
+  throw new Error("Usage: npm run kit -- <serve|open|demo|verify>");
 }
 await main().catch((error: unknown) => { console.error(redact(error instanceof Error ? error.message : String(error))); process.exitCode = 1; });

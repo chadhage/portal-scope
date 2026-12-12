@@ -1,6 +1,8 @@
 # Contributor guide
 
-Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start Mission Control.cmd>) is the double-click option for users who only need to run the cockpit.
+Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start PortalScope.cmd>) is the double-click option for users who only need to run the cockpit.
+
+Review the [disclaimer](./DISCLAIMER.md) before using or distributing this project.
 
 ## Pick a focused change
 
@@ -60,6 +62,8 @@ Newly supported source shapes need focused cases; unsupported shapes remain expl
 - The standalone environment assessment consumes caller-supplied outcomes; it does not independently prove site discovery or identity and is not an environment sign-off API.
 - Environment and role labels are declarations, not identity attestation. Show the organization, website, and selected verification scope.
 - The [server](./cockpit/server.ts) binds to loopback, enforces an access key and origin checks, and excludes browser state from APIs/evidence. Do not enable public hosting by changing its listen address.
+- Keep local reopen recovery behind the private state directory and authenticated instance verification. Never expose the access key through an unauthenticated HTTP endpoint or permanent browser storage. The public disclaimer route contains only the repository notice.
+- Preserve the discreet disclaimer on locked/unlocked screens and dialogs; reserve layout space so it never covers controls.
 - Keep private per-workspace state outside source control. Preserve partial/interrupted outcomes; never manufacture green history or restore `*`.
 
 ## Testing changes

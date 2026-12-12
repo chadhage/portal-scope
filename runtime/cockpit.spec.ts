@@ -2,7 +2,8 @@ import { test, expect } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { startCockpit } from "../cockpit/server.ts";
+import { runningCockpit, startCockpit } from "../cockpit/server.ts";
+import { calculateBuildId } from "../cockpit/vite.config.ts";
 import { missionSchema } from "../cockpit/types.ts";
 import type { Mission } from "../cockpit/types.ts";
 
@@ -31,6 +32,8 @@ test("the browser cockpit approves and verifies a real synthetic engine run", as
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error" && message.text().includes("Content Security Policy")) errors.push(message.text()); });
   await page.goto(`${cockpit.origin}/#key=${cockpit.accessKey}`);
+  await expect(page).toHaveTitle("PortalScope — Power Pages Column Inspector");
+  await expect(page.getByText("PortalScope", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Your operation, under control." })).toBeVisible();
   await expect(page).not.toHaveURL(/#key=/);
   await page.getByRole("button", { name: "Try synthetic mission", exact: true }).click();
@@ -59,16 +62,77 @@ test("the unlock screen follows the system theme and keeps manual changes when u
   await page.goto(cockpit.origin);
   await expect(page.getByRole("heading", { name: "Unlock your local cockpit" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const brandFill = () => page.locator("html").evaluate(element => getComputedStyle(element).getPropertyValue("--brand-fill").trim());
+  expect(await brandFill()).toBe("#babaff");
   const theme = page.getByRole("button", { name: "Toggle color theme" });
   await page.keyboard.press("Tab");
   await expect(theme).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(theme).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  expect(await brandFill()).toBe("#5b2ab5");
+  await page.getByText("Enter a private key manually", { exact: true }).click();
   await page.getByLabel("Local access key").fill(cockpit.accessKey);
   await page.getByRole("button", { name: "Unlock cockpit" }).click();
   await expect(page.getByRole("heading", { name: "Your operation, under control." })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
+test("disclaimers stay visible without covering controls and a locked tab recovers through the local launch URL", async ({ page }) => {
+  await page.goto(cockpit.origin);
+  const notice = page.locator(".app-frame > .site-disclaimer");
+  await expect(notice).toContainText("AS IS. No warranties. Use at your own risk.");
+  const build = notice.locator(".build-id");
+  await expect(build).toHaveText(/^Build [a-f0-9]{12}$/);
+  const buildText = await build.innerText();
+  expect(buildText).toBe(`Build ${calculateBuildId(resolve("."))}`);
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("npm run kit -- open", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Local access key")).not.toBeVisible();
+  const running = await runningCockpit(directory);
+  if (!running) throw new Error("The local recovery record is missing.");
+  await page.goto(running.launchUrl);
+  await expect(page.getByRole("heading", { name: "Your operation, under control." })).toBeVisible();
+  await page.getByRole("button", { name: "Lock cockpit", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Unlock your local cockpit" })).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("power-pages-cockpit-key"))).toBeNull();
+  await page.goto(running.launchUrl);
+  await expect(page.getByRole("heading", { name: "Your operation, under control." })).toBeVisible();
+  await expect(page).not.toHaveURL(/#key=/);
+  expect(await page.evaluate(() => localStorage.getItem("power-pages-cockpit-key"))).toBeNull();
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    const navigation = page.getByRole("navigation", { name: "Operations" });
+    for (const name of ["Command center", "Change plans", "Call sites & exceptions", "Verification", "Mission history", "Connections & sessions"]) {
+      await navigation.getByRole("button", { name, exact: true }).click();
+      await expect(notice).toBeInViewport({ ratio: 1 });
+      await expect(build).toHaveText(buildText);
+    }
+    const scroll = page.locator(width > 780 ? ".shell > main" : ".shell");
+    await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const contentBox = await page.locator(".shell").boundingBox();
+    const noticeBox = await notice.boundingBox();
+    if (!contentBox || !noticeBox) throw new Error("The tool frame or disclaimer is missing.");
+    expect(contentBox.y + contentBox.height).toBeLessThanOrEqual(noticeBox.y + 1);
+    expect(noticeBox.height).toBeLessThanOrEqual(80);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  }
+  await page.getByRole("button", { name: "Connect website", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect and analyze a website" });
+  const modalNotice = dialog.locator(".site-disclaimer");
+  await expect(modalNotice).toBeInViewport({ ratio: 1 });
+  await expect(modalNotice.locator(".build-id")).toHaveText(buildText);
+  const bodyBox = await dialog.locator(".dialog-body").boundingBox();
+  const modalNoticeBox = await modalNotice.boundingBox();
+  if (!bodyBox || !modalNoticeBox) throw new Error("The dialog or disclaimer is missing.");
+  expect(bodyBox.y + bodyBox.height).toBeLessThanOrEqual(modalNoticeBox.y + 1);
+  const popup = page.waitForEvent("popup");
+  await modalNotice.getByRole("link", { name: "Full disclaimer" }).click();
+  const fullNotice = await popup;
+  await expect(fullNotice.locator("body")).toContainText("Limitation of liability");
+  await fullNotice.close();
+  await expect(dialog).toBeVisible();
 });
 
 test("an unresolved synthetic caller is reviewed against visible source before the plan unblocks", async ({ page }) => {
