@@ -1,0 +1,15 @@
+node_modules/
+dist/
+evidence/
+.env
+.env.*
+!.env.example
+kit.config.json
+runtime/plan.json
+runtime/.auth/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.cockpit/
+*-manifest.yml
+!manifest.yml

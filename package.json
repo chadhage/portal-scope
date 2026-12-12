@@ -1,0 +1,39 @@
+{
+  "name": "power-pages-wildcard-evidence-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc && vite build --config cockpit/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "tdd": "node tools/tdd.mjs",
+    "prestart": "npm run build",
+    "start": "node cli.ts serve",
+    "dev": "vite --config cockpit/vite.config.ts",
+    "kit": "node cli.ts",
+    "dry-run": "node cli.ts demo",
+    "verify-evidence": "node cli.ts verify",
+    "runtime": "playwright test --config runtime/playwright.config.ts",
+    "browsers:install": "playwright install chromium"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@playwright/test": "^1.66.0-alpha-2026-12-04",
+    "fast-xml-parser": "^5.12.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "vite": "^7.3.8"
+  }
+}

@@ -1,0 +1,149 @@
+# Contributor guide
+
+Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start Mission Control.cmd>) is the double-click option for users who only need to run the cockpit.
+
+## Pick a focused change
+
+1. Read the [project status](./README.md#current-status) and [shared contracts](./core/types.ts).
+2. Work on a branch in a Git checkout when available. A source snapshot without Git can run tests, but cannot record a commit in TDD history.
+3. Find the relevant tests:
+
+   | Area | Starting point |
+   | --- | --- |
+   | Configuration, naming, and coverage gates | [audit.test.ts](./tests/audit.test.ts) |
+   | Source scanning, website data-model detection, view parsing, and Dataverse reads | [inventory-scanner.test.ts](./tests/inventory-scanner.test.ts) |
+   | Collection, synthetic approval, live-write guards, cancellation, evidence, and local API | [cockpit.test.ts](./tests/cockpit.test.ts) |
+   | React command center and in-browser portal verification | [runtime/](./runtime/) |
+
+4. Keep changes scoped. Do not bundle unrelated fixes or claim unsupported source patterns are resolved.
+
+The scanner, inventory helpers, local mission workflow, and browser cockpit are implemented. Synthetic and mocked tests do not establish support for every live tenant or customization.
+
+## Implementation conventions
+
+- Follow the existing ESM style: relative imports include `.ts`, and type-only imports use `import type`.
+- Keep code compatible with native TypeScript stripping and the [compiler configuration](./tsconfig.json), including `erasableSyntaxOnly`, strict checking, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes`.
+- Reuse [shared types and helpers](./core/types.ts) and the [fixture factory](./fixtures/factory.ts) rather than duplicating contracts or inventing production-looking test metadata.
+- Use guards and proper types instead of weakening type checking with `any` or unsafe casts.
+- Keep changes small, preserve intended behavior, and update directly affected documentation.
+- Surface read failures and unresolved analysis explicitly. Do not turn missing data or unsupported input into a successful audit.
+
+### Preserve the audit behavior
+
+When changing [audit logic](./audit/index.ts), retain these distinctions:
+
+- Wildcard fields are rejected even on disabled tables.
+- Table logical names, entity-set names, attribute logical names, and OData lookup properties are not interchangeable.
+- Explicit fields and eligible view columns are combined. Eligible views must be active and public, have the exact name `Power Pages Web API Columns`, contain columns, and be used on a site version at least `9.8.8.x`.
+- Coverage includes referenced related tables, not just the primary request table.
+- Incomplete inventories/scans, missing call sites, and unresolved calls must not become passing evidence.
+
+### Preserve collection and scanner behavior
+
+The contracts in [inventory-scanner.test.ts](./tests/inventory-scanner.test.ts) require:
+
+- Website-record-based data-model detection, with explicit errors for ambiguity or an unavailable requested website.
+- View parsing that includes displayed primary-table columns, excludes related columns, and rejects malformed XML and DOCTYPE declarations.
+- Read-only, paginated Dataverse requests that keep authenticated requests on the configured origin and surface access failures such as HTTP 403.
+- Scanning of query columns, related-table expands, payload keys, lookup bindings, response access, and SDK calls.
+- Explicit unresolved call sites for dynamic URLs, computed response access, unparsed Liquid, and unsupported API/OData constructs instead of silently dropping them.
+
+Newly supported source shapes need focused cases; unsupported shapes remain explicit exceptions. The scanner uses the installed TypeScript package's bundled AST API behind an isolated in-memory file boundary; account for this when changing TypeScript dependencies.
+
+### Preserve mission safety boundaries
+
+- The [engine](./cockpit/engine.ts) owns orchestration, cancellation, read-back, and evidence. Direct live writes are disabled for both models; synthetic application remains available.
+- The [writer](./cockpit/write.ts) must not issue live updates. ETags alone do not prove a supported concurrency contract. External reconciliation records a declaration, not approval or proof of application.
+- A rejected source review leaves persisted state unchanged. Exclusions require source-bound non-Power-Pages evidence and ambiguous provenance, never an explicit API/SDK caller.
+- Runtime mutations require separately approved nonproduction scope and isolated records; normal missions do not expose that approval. Production, drift watch, and retries stay read-only.
+- Keep live verification incomplete until source-to-release identity and applicable column security are established. Empty results, missing profiles/journeys, and unexercised paths are not passing evidence.
+- The standalone environment assessment consumes caller-supplied outcomes; it does not independently prove site discovery or identity and is not an environment sign-off API.
+- Environment and role labels are declarations, not identity attestation. Show the organization, website, and selected verification scope.
+- The [server](./cockpit/server.ts) binds to loopback, enforces an access key and origin checks, and excludes browser state from APIs/evidence. Do not enable public hosting by changing its listen address.
+- Keep private per-workspace state outside source control. Preserve partial/interrupted outcomes; never manufacture green history or restore `*`.
+
+## Testing changes
+
+Tests use `node:test` and strict assertions from `node:assert/strict`. Add focused regression cases in the existing test file where practical, using synthetic data. Test observable behavior and relevant edge cases, not trivial implementation details.
+
+For an audit-only change:
+
+```powershell
+npm run typecheck
+node --test tests\audit.test.ts
+```
+
+For inventory/scanner changes, select `tests\inventory-scanner.test.ts`. For mission/API changes, select `tests\cockpit.test.ts`. Combine related selectors in one run:
+
+```powershell
+node --test tests\audit.test.ts tests\inventory-scanner.test.ts
+```
+
+Use `npm test` for a full baseline. All included suites are expected to pass. Dataverse integration tests inject an in-memory transport, not real credentials. Report failures explicitly; never describe a nonzero run as passing.
+
+Run `npm run build` for backend/frontend changes; it type-checks, emits modules/declarations, and builds React. Output under `dist` should not be committed.
+
+For frontend or live-verification changes:
+
+```powershell
+npm run browsers:install
+npm run build
+npm run runtime
+```
+
+Browser tests use isolated state and in-memory portal responses. They cover React interactions, approval, source review, evidence, responsive layout, response-path assertions, excluded columns, and mutation guards. They do not operate a real Power Pages environment.
+
+For Vite development, set `$env:COCKPIT_DEV="1"` and run `npm run kit -- serve` in one PowerShell terminal. Run `npm run dev` in another. Open Vite and enter the backend's key. Never weaken origin/key checks for convenience.
+
+Documentation-only changes do not need a runtime test run unless they introduce runnable examples or change tooling instructions. Check links, script names, prerequisites, and status claims against the project.
+
+## Recording TDD evidence
+
+The [TDD runner](./tools/tdd.mjs) records selected test runs. It does not collect live Power Pages evidence.
+
+For an audit regression, first add a test that fails for the intended reason, then run:
+
+```powershell
+npm run tdd -- contributor-change-01 red tests\audit.test.ts
+```
+
+Implement the change, then run:
+
+```powershell
+npm run tdd -- contributor-change-01 green tests\audit.test.ts
+```
+
+Replace `contributor-change-01` with a fresh stage for your change. Stage identifiers must match `[a-z0-9-]+`; each stage/phase log can be written only once. The existing `g1-g3` logs cannot be overwritten.
+
+- A **red** run expects the selected tests to fail. The wrapper exits successfully when that expected failure occurs.
+- A **green** run expects the selected tests to pass.
+- An unexpected outcome makes the wrapper exit nonzero, but the evidence is retained.
+- Inspect the red log to confirm the failure is the intended assertion, not a pending baseline failure, missing dependency, or runtime error.
+- Use relevant tests; an unrelated baseline failure is not meaningful red evidence.
+
+The runner writes a log for each phase and appends an entry to [history.json](./evidence/tdd/history.json), recording timestamps, the test command and exit code, Node version, log/test SHA-256 hashes, and the Git commit when available. It replaces absolute checkout paths in test output with `<workspace>` before hashing. An entry with `originalSha256` identifies an older log that was redacted after capture; `sha256` verifies the redacted copy.
+
+Run evidence commands serially because they share the history file. Do not edit or delete earlier logs to manufacture a green history; choose a new stage when a run needs to be repeated.
+
+Without a Git repository and commit, the runner records a null commit and a warning that a live verdict must remain **NO-GO**. Passing synthetic tests alone never establishes live deployment readiness.
+
+## Evidence and sensitive data
+
+- Keep fixtures synthetic. Do not replace `fixture_*` names, `.example.invalid` URLs, or fabricated credentials with real customer or site data.
+- Use generic examples. If an example needs a named organization, use Contoso.
+- Never commit credentials, tokens, authenticated browser state, or unsanitized inventory/evidence exports.
+- [The ignore rules](./.gitignore) exclude generated evidence, dependencies, build output, local environment/configuration files, and runtime authentication/results. Do not force-add these files as part of routine contributions.
+- If review evidence is needed, share only sanitized, relevant output through an approved channel and clearly identify synthetic versus live results.
+- When changing dependencies, update [package.json](./package.json) and [package-lock.json](./package-lock.json) together using npm. Do not hand-edit the lockfile.
+
+## Pull-request checklist
+
+- [ ] Explain the behavior changed and why; identify any intentionally incomplete work.
+- [ ] Keep unrelated changes out of the contribution.
+- [ ] Include focused tests for new or fixed behavior, or explain why tests are not applicable.
+- [ ] Report exact validation commands and outcomes, separating pending baseline failures from new failures.
+- [ ] Update affected setup, API, or contributor documentation.
+- [ ] Exclude secrets, real-site fixture data, and generated output.
+- [ ] If TDD evidence is included for review, identify the stage and ensure its red failure was meaningful.
+
+Include a short reproduction or synthetic example when it helps reviewers understand the change. Do not claim a full green suite, live inventory, or deployment approval unless that exact outcome has been verified.

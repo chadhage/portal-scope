@@ -1,0 +1,305 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { canonical } from "../core/types.ts";
+import { inventory, setFields, FIXTURE_NOTICE } from "../fixtures/factory.ts";
+import { scanText } from "../scanner/index.ts";
+import type { Inventory, Scan } from "../core/types.ts";
+import type { TokenSource } from "../inventory/client.ts";
+import { collect, credentialFor } from "./collect.ts";
+import { audit, makePlan, reviewCalls, securityHash } from "./plan.ts";
+import { downloadSource, gitCommit, readSource, sha256, sourceUnchanged } from "./source.ts";
+import { Store } from "./store.ts";
+import { Runtime } from "./runtime.ts";
+import { MissionCancelled, OperationError, redact, resolutionSchema } from "./types.ts";
+import type { Mission, Phase, ResolutionInput, RuntimeCheck, Target } from "./types.ts";
+
+export { OperationError } from "./types.ts";
+const active = new Set(["QUEUED", "COLLECTING", "SCANNING", "PLANNING", "APPLYING", "VERIFYING"]);
+export const syntheticSource = `webapi.safeAjax({
+  type: "GET",
+  url: "/_api/fixture_orders?$select=fixture_name&$filter=fixture_status eq 1&$expand=fixture_owner($select=fixture_label)",
+  success: function(data) { data.value.forEach(row => console.log(row.fixture_name, row.fixture_owner.fixture_label)); }
+});`;
+
+export class Engine {
+  readonly store: Store;
+  readonly runtime: Runtime;
+  private jobs = new Map<string, Promise<void>>();
+  private targets = new Set<string>();
+  private controllers = new Map<string, AbortController>();
+  private fetcher: typeof fetch;
+  private credential: TokenSource | undefined;
+  constructor(store: Store, runtime = new Runtime(store), transport?: { fetcher?: typeof fetch; credential?: TokenSource }) {
+    this.store = store; this.runtime = runtime; this.fetcher = transport?.fetcher ?? fetch; this.credential = transport?.credential;
+  }
+  private checkStop(mission: Mission): void {
+    if (this.controllers.get(mission.id)?.signal.aborted) throw new MissionCancelled();
+  }
+  private credentialForMission(mission: Mission): TokenSource {
+    const credential = this.credential ?? credentialFor(mission.target);
+    return { getToken: async scope => {
+      this.checkStop(mission);
+      const token = await credential.getToken(scope);
+      this.checkStop(mission);
+      return token;
+    } };
+  }
+  private async collectTarget(mission: Mission) {
+    try { return await collect(mission.target, this.credentialForMission(mission), this.fetcher); }
+    catch (error) {
+      if (this.controllers.get(mission.id)?.signal.aborted) throw new MissionCancelled();
+      throw error;
+    }
+  }
+  async recover(): Promise<void> {
+    for (const mission of await this.store.missions()) if (active.has(mission.status)) {
+      mission.status = "FAILED";
+      mission.error = "The previous process stopped during this mission. Applied changes are retained in the record. Recollect before any further writes.";
+      await this.event(mission, mission.phase, mission.error, "error");
+    }
+  }
+  private async event(mission: Mission, phase: Phase, message: string, level: "info" | "warning" | "error" = "info"): Promise<void> {
+    mission.phase = phase;
+    mission.updatedAt = new Date().toISOString();
+    mission.events.push({ at: mission.updatedAt, phase, level, message: redact(message) });
+    await this.store.saveMission(mission);
+  }
+  private schedule(mission: Mission, operation: () => Promise<void>): void {
+    if (this.targets.has(mission.target.id)) throw new OperationError("An operation is already active for this target.");
+    this.targets.add(mission.target.id);
+    this.controllers.set(mission.id, new AbortController());
+    const job = operation().catch(async (error: unknown) => {
+      const cancelled = error instanceof MissionCancelled || (this.controllers.get(mission.id)?.signal.aborted &&
+        error instanceof Error && error.name === "AbortError" && mission.phase !== "apply");
+      mission.status = cancelled ? "CANCELLED" : "FAILED";
+      const message = redact(cancelled ? new MissionCancelled().message : error instanceof Error ? error.message : String(error));
+      if (cancelled) { mission.warnings.push(message); delete mission.error; }
+      else { mission.error = message; console.error(JSON.stringify({ mission: mission.id, phase: mission.phase, error: message })); }
+      await this.event(mission, mission.phase, message, cancelled ? "warning" : "error");
+    }).finally(() => { this.targets.delete(mission.target.id); this.jobs.delete(mission.id); this.controllers.delete(mission.id); });
+    this.jobs.set(mission.id, job);
+  }
+  async wait(id: string): Promise<Mission> {
+    await this.jobs.get(id);
+    const mission = await this.store.mission(id);
+    if (!mission) throw new OperationError("Mission not found.", 404);
+    return mission;
+  }
+  async create(target?: Target, blockedExample = false): Promise<Mission> {
+    const now = new Date().toISOString();
+    const chosen: Target = target ?? {
+      id: randomUUID(), name: "Synthetic training site", environment: "uat",
+      orgUrl: "https://uat.example.invalid", siteUrl: "https://uat-site.example.invalid", siteId: "synthetic-site-id",
+      dataModel: "standard", sourceMode: "local", credential: "azure-cli", monitorMinutes: 0, createdAt: now,
+    };
+    if (this.targets.has(chosen.id)) throw new OperationError("An operation is already active for this target.");
+    const mission: Mission = {
+      id: randomUUID(), mode: target ? "live" : "synthetic", target: chosen, createdAt: now, updatedAt: now,
+      status: "QUEUED", phase: "collect", events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
+    };
+    await this.store.saveMission(mission);
+    this.schedule(mission, async () => {
+      mission.status = "COLLECTING";
+      await this.event(mission, "collect", mission.mode === "synthetic" ? FIXTURE_NOTICE : "Reading the selected website, settings, metadata, web roles, and table permissions.");
+      if (mission.mode === "synthetic") {
+        mission.inventory = inventory();
+        setFields(mission.inventory, "fixture_order", "*");
+      } else {
+        const result = await this.collectTarget(mission);
+        mission.inventory = result.inventory;
+        mission.model = result.model;
+      }
+      mission.status = "SCANNING";
+      this.checkStop(mission);
+      await this.event(mission, "scan", "Building source hashes and source-bound API call sites.");
+      if (mission.mode === "synthetic") {
+        const source = blockedExample ? `${syntheticSource}\nfetch("/_api/" + runtimeTable);` : syntheticSource;
+        mission.scan = {
+          sourceRoot: "SYNTHETIC", sourceHash: sha256(source), files: [{ path: "synthetic.js", sha256: sha256(source) }],
+          calls: scanText("synthetic.js", source, mission.inventory.tables), errors: [],
+        };
+      } else {
+        const directory = chosen.sourceMode === "download" ? this.store.sourcePath(mission.id) : chosen.sourcePath;
+        if (!directory) throw new OperationError("A website source directory is required.", 422);
+        if (chosen.sourceMode === "download") await downloadSource(chosen, mission.inventory.dataModel, directory, this.controllers.get(mission.id)?.signal);
+        mission.sourceDirectory = directory;
+        mission.scan = await readSource(directory, mission.inventory.tables, () => this.checkStop(mission));
+        mission.gitCommit = await gitCommit(directory);
+        if (!mission.gitCommit) mission.warnings.push("No Git commit is available. Source SHA-256 hashes are recorded; this is not source-control release approval.");
+        mission.warnings.push("Static scanning excludes dependencies, generated build output, and tests. Unsupported or dynamic calls require source-bound review.");
+      }
+      await this.replan(mission);
+      this.checkStop(mission);
+      if (mission.plan && mission.plan.exceptions.length === 0 && mission.plan.changes.length === 0) {
+        await this.verifyMission(mission, true);
+      }
+    });
+    return mission;
+  }
+  cancel(id: string): void {
+    const controller = this.controllers.get(id);
+    if (!controller) throw new OperationError("This mission has no active step to stop.");
+    controller.abort();
+  }
+  async shutdown(): Promise<void> {
+    for (const controller of this.controllers.values()) controller.abort();
+    await this.runtime.close();
+    await Promise.all(this.jobs.values());
+  }
+  private async replan(mission: Mission): Promise<void> {
+    if (!mission.inventory || !mission.scan) throw new OperationError("Inventory and source scan are required.", 422);
+    const plan = makePlan(mission.target, mission.inventory, mission.scan, mission.resolutions, mission.mode === "synthetic");
+    mission.status = "PLANNING";
+    await this.event(mission, "plan", "Evaluating logical names, required columns, and a minimal settings-only change plan.");
+    mission.plan = plan;
+    mission.status = mission.plan.exceptions.length ? "BLOCKED" : "READY";
+    await this.event(mission, "approve", mission.status === "BLOCKED" ?
+      `${mission.plan.exceptions.length} exception(s) require review. No environment changes have been made.` :
+      `${mission.plan.changes.length} setting change(s) are ready for batch review. Production needs a separate typed confirmation.`);
+  }
+  async resolve(id: string, input: ResolutionInput): Promise<Mission> {
+    const stored = await this.wait(id);
+    const mission = structuredClone(stored);
+    if (!["BLOCKED", "READY"].includes(mission.status)) throw new OperationError("Only an unapplied mission can be reviewed.");
+    const resolution = resolutionSchema.parse(input);
+    const call = mission.scan?.calls.find(row => row.id === resolution.callId);
+    if (!call || call.sourceHash !== resolution.sourceHash) throw new OperationError("The source-bound review is stale or references an unknown caller.");
+    if (mission.mode === "live" && mission.scan && !await sourceUnchanged(mission.scan)) throw new OperationError("Source has changed. Recollect instead of approving a stale review.");
+    const old = mission.resolutions.findIndex(row => row.callId === resolution.callId);
+    if (old < 0) mission.resolutions.push(resolution); else mission.resolutions[old] = resolution;
+    await this.replan(mission);
+    return mission;
+  }
+  async approve(id: string, hash: string, confirmed: boolean, productionConfirmation?: string): Promise<Mission> {
+    const mission = await this.wait(id);
+    if (mission.status !== "READY" || !mission.plan || mission.plan.exceptions.length) throw new OperationError("The mission is not ready for modification.");
+    if (!confirmed || hash !== mission.plan.hash) throw new OperationError("Approval must match the current reviewed plan.");
+    if (this.targets.has(mission.target.id)) throw new OperationError("Another operation is active for this target.");
+    if (mission.mode === "live" && mission.target.environment === "prod" &&
+        productionConfirmation !== `APPLY PROD ${mission.target.siteId}`) {
+      throw new OperationError(`Production requires the exact confirmation: APPLY PROD ${mission.target.siteId}`, 422);
+    }
+    if (mission.mode === "live") {
+      throw new OperationError("Direct live updates are disabled pending platform qualification. Apply the reviewed plan through an approved external process and recollect.", 422);
+    }
+    mission.status = "APPLYING";
+    await this.store.saveMission(mission);
+    this.schedule(mission, async () => {
+      await this.event(mission, "apply", "Simulating this approved batch; no live environment is contacted.");
+      if (!mission.inventory || !mission.scan || !mission.plan) throw new OperationError("Mission evidence is incomplete.");
+      for (const change of mission.plan.changes) {
+        mission.inventory.settings.find(row => row.id === change.settingId)!.value = change.after;
+        mission.applied.push({ settingId: change.settingId, name: change.name, value: change.after, at: new Date().toISOString() });
+      }
+      this.checkStop(mission);
+      await this.verifyMission(mission);
+    });
+    return mission;
+  }
+  async verify(id: string): Promise<Mission> {
+    const mission = await this.wait(id);
+    if (!mission.inventory || !mission.scan || !mission.plan || mission.plan.exceptions.length ||
+        !["READY", "VERIFIED", "CONFIG_VERIFIED", "FAILED"].includes(mission.status)) throw new OperationError("A complete, unblocked mission is required.");
+    if (mission.plan.changes.length && !mission.applied.length && mission.external?.planHash !== mission.plan.hash) {
+      throw new OperationError("Confirm the reviewed plan was applied externally before verifying its application.");
+    }
+    if (this.targets.has(mission.target.id)) throw new OperationError("Another operation is active for this target.");
+    mission.status = "VERIFYING";
+    delete mission.error;
+    await this.store.saveMission(mission);
+    this.schedule(mission, () => this.verifyMission(mission));
+    return mission;
+  }
+  async verifyExternal(id: string, hash: string, confirmed: boolean, note: string, productionConfirmation?: string): Promise<Mission> {
+    const mission = await this.wait(id);
+    if (mission.mode !== "live" || mission.status !== "READY" || !mission.plan ||
+        mission.plan.exceptions.length || !mission.plan.changes.length) {
+      throw new OperationError("An unblocked live plan with changes is required for external verification.");
+    }
+    const safeNote = redact(note.trim());
+    if (!confirmed || hash !== mission.plan.hash || safeNote.length < 12 || note.length > 2000) {
+      throw new OperationError("Confirm the exact reviewed plan and provide a description of the external application.", 422);
+    }
+    if (mission.target.environment === "prod" && productionConfirmation !== `APPLY PROD ${mission.target.siteId}`) {
+      throw new OperationError(`Production requires the exact confirmation: APPLY PROD ${mission.target.siteId}`, 422);
+    }
+    if (this.targets.has(mission.target.id)) throw new OperationError("Another operation is active for this target.");
+    const target = (await this.store.targets()).find(row => row.id === mission.target.id);
+    const bound = (row: Target) => {
+      const { monitorMinutes: _watch, name: _name, createdAt: _created, ...connection } = row;
+      return canonical(connection);
+    };
+    if (!target || bound(target) !== bound(mission.target)) throw new OperationError("Target configuration changed. Recollect.");
+    mission.external = { planHash: hash, confirmedAt: new Date().toISOString(), note: safeNote };
+    mission.status = "VERIFYING";
+    await this.store.saveMission(mission);
+    this.schedule(mission, () => this.verifyMission(mission, true));
+    return mission;
+  }
+  private async verifyMission(mission: Mission, readOnly = true): Promise<void> {
+    this.checkStop(mission);
+    if (!mission.inventory || !mission.scan || !mission.plan) throw new OperationError("Verification evidence is incomplete.");
+    mission.status = "VERIFYING";
+    await this.event(mission, "verify", "Reading back configuration and checking static gates, permission drift, and the configured runtime scope.");
+    if (mission.mode === "live" && !await sourceUnchanged(mission.scan)) throw new OperationError("Source changed before verification. Recollect.");
+    const inv: Inventory = mission.mode === "synthetic" ? mission.inventory : (await this.collectTarget(mission)).inventory;
+    const scan: Scan = reviewCalls(mission.scan, mission.resolutions, mission.target);
+    const readBackPassed = mission.plan.changes.every(change => inv.settings.find(row => row.id === change.settingId)?.value === change.after);
+    const securityUnchanged = securityHash(inv) === mission.plan.securityHash;
+    const gates = audit(inv, scan);
+    const profiles = await this.store.profiles();
+    const journeys = await this.store.journeys();
+    let runtime: RuntimeCheck[] = mission.mode === "synthetic" ? [{
+      name: "Synthetic simulation", profile: "Fixture", status: "PASS",
+      message: "Fixture configuration and source were checked. This is not live-site or deployment evidence.",
+    }] : await this.runtime.verify(mission.target, inv, scan, profiles, journeys, readOnly, () => this.checkStop(mission));
+    if (mission.mode === "live") runtime.push({
+      name: "Release and security coverage", profile: "All profiles", status: "UNVERIFIED",
+      message: "Deployed source identity and applicable column security have not been independently established.",
+    });
+    this.checkStop(mission);
+    const exercised = runtime.filter(check => /\[(journey|mutation):/.test(check.name));
+    const exercisedKeys = new Set(exercised.map(check => `${check.profile}:${check.name}`));
+    const cacheDeadline = Date.now() + 15 * 60 * 1000;
+    let attempt = 0;
+    while (mission.mode === "live" && readBackPassed && gates.every(gate => gate.passed) &&
+      runtime.some(check => check.status === "FAIL" && check.httpStatus === 400 && /not.*enabled|column.*not|attribute.*not/i.test(check.message)) &&
+      Date.now() < cacheDeadline) {
+      await this.event(mission, "verify", "Portal configuration may still be cached. Retrying live probes within a bounded 15-minute window.", "warning");
+      await delay(Math.min(30000, 5000 * 2 ** attempt++), undefined, { signal: this.controllers.get(mission.id)?.signal });
+      const probes = await this.runtime.verify(mission.target, inv, scan, profiles, journeys, true, () => this.checkStop(mission));
+      runtime = [...probes.filter(check => !exercisedKeys.has(`${check.profile}:${check.name}`) &&
+        !(check.name.includes("[coverage:") && exercised.some(previous => previous.profile === check.profile &&
+          previous.status === "PASS" && previous.name.includes("[journey:")))), ...exercised];
+    }
+    this.checkStop(mission);
+    const failed = !readBackPassed || !securityUnchanged || gates.some(gate => !gate.passed) || runtime.some(check => check.status === "FAIL");
+    const complete = mission.mode === "synthetic" && !failed && runtime.some(check => check.status === "PASS") &&
+      runtime.every(check => ["PASS", "SKIPPED"].includes(check.status));
+    mission.verification = {
+      checkedAt: new Date().toISOString(), scope: mission.mode === "synthetic" ? "synthetic" :
+        readOnly ? "read-only" : "configured-journeys",
+      readBackPassed, securityUnchanged, gates, runtime, complete,
+    };
+    mission.status = failed ? "FAILED" : complete ? "VERIFIED" : "CONFIG_VERIFIED";
+    await this.event(mission, "verify", failed ? "Verification found a failure. Review the checks; applied changes are recorded, and no wildcard rollback is attempted." :
+      complete ? `Verification completed for the ${mission.verification.scope} scope. Unvisited application branches are not proven.` :
+        "Configuration is verified, but live role/journey coverage is incomplete. Configure sessions/journeys and verify again.",
+    failed ? "error" : complete ? "info" : "warning");
+  }
+}
+
+export function evidenceFor(mission: Mission) {
+  const report = {
+    format: "power-pages-cockpit/v1",
+    mission,
+    limitations: [
+      mission.mode === "synthetic" ? "Synthetic evidence is not a live-environment verdict." : "Verification covers recorded inputs and configured journeys, not every possible application branch.",
+      "Role-profile labels are operator-declared; effective behavior is tested.",
+      "Production mutations are not replayed by runtime verification.",
+      "Evidence integrity is a content hash, not an independently signed deployment attestation.",
+      "Historical live verification statuses reflect the checks available at the time and are not environment-wide sign-off.",
+    ],
+  };
+  return { ...report, integrity: { algorithm: "SHA-256", sha256: sha256(JSON.stringify(report)) } };
+}
