@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="PortalScope is an independent, local analysis aid for Power Pages Web API column configuration.">
+  <title>PortalScope | Power Pages Column Inspector</title>
+  <script>
+    (() => {
+      const param = new URLSearchParams(window.location.search).get("clawpilotTheme");
+      const theme =
+        param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg: #f7f4ef;
+      --cp-bg-elevated: #fcfbf8;
+      --cp-surface: #ffffff;
+      --cp-surface-soft: #f5f5f5;
+      --cp-border: #dedede;
+      --cp-border-strong: #919191;
+      --cp-text: #242424;
+      --cp-text-muted: #5c5c5c;
+      --cp-text-soft: #6f6f6f;
+      --cp-accent: #b11f4b;
+      --cp-accent-hover: #9a1a41;
+      --cp-accent-soft: rgba(177, 31, 75, 0.08);
+      --cp-accent-fg: #ffffff;
+      --cp-success: #16a34a;
+      --cp-danger: #dc2626;
+      --cp-warning: #f59e0b;
+      --cp-link: #0078d4;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      --cp-overlay: rgba(255, 255, 255, 0.8);
+      --cp-panel: rgba(255, 255, 255, 0.86);
+      --cp-panel-strong: rgba(255, 255, 255, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.55);
+      --cp-highlight: rgba(177, 31, 75, 0.12);
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --cp-bg: #3d3b3a;
+      --cp-bg-elevated: #343231;
+      --cp-surface: #292929;
+      --cp-surface-soft: #2e2e2e;
+      --cp-border: #474747;
+      --cp-border-strong: #5f5f5f;
+      --cp-text: #dedede;
+      --cp-text-muted: #919191;
+      --cp-text-soft: #b0b0b0;
+      --cp-accent: #fd8ea1;
+      --cp-accent-hover: #fb7b91;
+      --cp-accent-soft: rgba(253, 142, 161, 0.14);
+      --cp-accent-fg: #1a1a1a;
+      --cp-success: #4ade80;
+      --cp-danger: #f87171;
+      --cp-warning: #fbbf24;
+      --cp-link: #4da6ff;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+      --cp-overlay: rgba(41, 41, 41, 0.88);
+      --cp-panel: rgba(41, 41, 41, 0.72);
+      --cp-panel-strong: rgba(41, 41, 41, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.04);
+      --cp-highlight: rgba(253, 142, 161, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--cp-bg); color: var(--cp-text); font: 16px/1.5 "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; }
+    a { color: var(--cp-accent); text-underline-offset: .2em; }
+    a:hover { color: var(--cp-accent-hover); }
+    :focus-visible { outline: 3px solid var(--cp-accent); outline-offset: 3px; }
+    .skip { position: absolute; top: -100px; left: 16px; padding: 8px 12px; background: var(--cp-surface); z-index: 1; }
+    .skip:focus { top: 8px; }
+    .wrap { width: min(100% - 40px, 1000px); margin-inline: auto; }
+    .hero { border-block: 4px solid var(--cp-accent); border-block-end: 1px solid var(--cp-border); background: var(--cp-bg-elevated); }
+    .hero-inner { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: center; gap: clamp(24px, 5vw, 72px); padding-block: clamp(32px, 7vw, 88px); }
+    .eyebrow { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--cp-accent); font-size: 14px; font-weight: 600; }
+    .brand-mark { width: 40px; height: 40px; flex: none; padding: 6px; border-radius: .625rem; background: var(--cp-accent-soft); }
+    h1 { margin: 0 0 12px; font-size: clamp(42px, 7vw, 76px); line-height: 1; letter-spacing: -.05em; font-weight: 600; overflow-wrap: anywhere; }
+    h2 { margin: 0 0 8px; font-size: 20px; line-height: 26px; font-weight: 600; }
+    p { margin: 0; }
+    .intro { max-width: 44ch; color: var(--cp-text-soft); font-size: 17px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 20px; font-size: 14px; font-weight: 600; }
+    .actions a { display: inline-flex; align-items: center; min-height: 44px; }
+    .primary { padding-inline: 16px; border-radius: .625rem; background: var(--cp-accent); color: var(--cp-accent-fg); text-decoration: none; }
+    .primary:hover { background: var(--cp-accent-hover); color: var(--cp-accent-fg); }
+    .example { margin: 0; padding: 16px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-surface); }
+    .example figcaption { display: grid; gap: 4px; padding: 4px 4px 12px; }
+    .example-label { color: var(--cp-text-soft); font-size: 12px; font-weight: 600; }
+    code { font: 14px/1.5 Consolas, "Courier New", Courier, monospace; overflow-wrap: anywhere; }
+    .example dl { display: grid; gap: 4px; margin: 0; }
+    .example-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 8px 12px; border-radius: .625rem; background: var(--cp-surface-soft); }
+    .example-row:last-child { background: var(--cp-accent-soft); color: var(--cp-accent); }
+    .example dt { font-size: 12px; font-weight: 600; }
+    .example dd { margin: 0; }
+    .notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 48px; padding-block: 32px; font-size: 14px; }
+    .notes p { color: var(--cp-text-soft); }
+    .notes p + p { margin-top: 8px; }
+    footer .wrap { padding-block: 16px 24px; border-top: 1px solid var(--cp-border); color: var(--cp-text-soft); font-size: 12px; }
+    footer p + p { margin-top: 4px; }
+    @media (max-width: 680px) {
+      .hero-inner, .notes { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <main id="main" tabindex="-1">
+    <header class="hero" id="top">
+      <div class="wrap hero-inner">
+        <div>
+          <p class="eyebrow">
+            <svg class="brand-mark" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 6h27a4 4 0 0 1 4 4v23a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4Z"/>
+              <path d="M3 15h35M17 15v20M27 15v20M9 21h3m8 0h3m8 0h2M9 27h3m8 0h3m8 0h2M9 33h3m8 0h3"/>
+              <circle cx="34" cy="34" r="11" fill="var(--cp-bg-elevated)"/>
+              <path d="m34 34 5-7-3 9-7 4 5-6Z" fill="currentColor"/>
+            </svg>
+            Power Pages Column Inspector
+          </p>
+          <h1>PortalScope</h1>
+          <p class="intro">Inspects Power Pages Web API settings and source code locally to propose a column allow list for review.</p>
+          <div class="actions">
+            <a class="primary" href="https://github.com/chadhage/portal-scope">View on GitHub</a>
+            <a href="https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-pages/migrate-web-api-wildcard">Microsoft wildcard migration guide</a>
+          </div>
+        </div>
+        <figure class="example">
+          <figcaption>
+            <span class="example-label">Example site setting</span>
+            <code>Webapi/account/fields</code>
+          </figcaption>
+          <dl>
+            <div class="example-row"><dt>Wildcard</dt><dd><code>*</code></dd></div>
+            <div class="example-row"><dt>Explicit list</dt><dd><code>name,accountnumber</code></dd></div>
+          </dl>
+        </figure>
+      </div>
+    </header>
+    <div class="wrap notes">
+      <section id="getting-started">
+        <h2>Quick start</h2>
+        <p>Follow the <a href="https://github.com/chadhage/portal-scope#windows-quick-start">Windows setup guide</a>, then choose <strong>Try synthetic mission</strong>. It runs locally on sample data without connecting to a tenant.</p>
+      </section>
+      <section id="limits">
+        <h2>Limitations</h2>
+        <p>No live writes or production sign-off. <a href="https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview#security-with-the-portal-web-api">Check permissions separately</a> and validate findings in nonproduction.</p>
+        <p><a href="https://github.com/chadhage/portal-scope#live-analysis-and-manual-remediation">Live-use requirements</a></p>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap">
+      <p>Independent. Not Microsoft-supported. AS IS, no warranties. Use at your own risk.</p>
+      <p>No license included. <a href="https://github.com/chadhage/portal-scope/blob/main/DISCLAIMER.md">Full disclaimer</a></p>
+    </div>
+  </footer>
+</body>
+</html>

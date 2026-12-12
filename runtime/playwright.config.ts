@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["cockpit.spec.ts", "portal-verification.spec.ts"],
+  testMatch: ["cockpit.spec.ts", "microsite.spec.ts", "portal-verification.spec.ts"],
   fullyParallel: false,
   workers: 1,
   retries: 0,

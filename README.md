@@ -12,6 +12,8 @@ No customer or tenant is preconfigured. For live analysis, select your own Datav
 
 Use the [Windows quick start](#windows-quick-start) to launch the cockpit, or see the [contributor guide](./CONTRIBUTING.md) for development.
 
+The [informational microsite](./docs/index.html) is a static page, separate from the local cockpit. To publish it with GitHub Pages, push the `docs` folder, then select **Settings > Pages > Deploy from a branch** and choose the desired branch and `/docs` folder. GitHub Pages is public and does not host the cockpit backend; do not publish private state or evidence.
+
 ## Current status
 
 The cockpit runs on loopback only. No Azure hosting or infrastructure provisioning is required.
