@@ -103,6 +103,25 @@ test("view includes only displayed primary columns, not related/filter/order col
   assert.throws(() => parseViewColumns('<!DOCTYPE grid SYSTEM "https://example.invalid/x"><grid/>'), /DOCTYPE/i);
   assert.throws(() => parseViewColumns("<grid>"), /XML/i);
 });
+test("view extraction ignores related metadata and retains only primary displayed columns", () => {
+  const xml = `<grid entityname="fixture_order"><row>
+    <cell name="fixture_name" entityname="fixture_order"/>
+    <cell name="fixture_status" related="false"/>
+    <cell name="fixture_private" entityname="fixture_person"/>
+    <cell name="fixture_ownerid" isrelated="true"/>
+    <cell name="fixture_orderid" alias="related"/>
+    <cell name="fixture_label" relationship="other"/>
+    <cell name="fixture_other" link-entity="contact"/>
+    <cell name="fixture_nested" linkentity="contact"/>
+    <filter><cell name="fixture_filter"/></filter>
+  </row></grid>`;
+  assert.deepEqual(parseViewColumns(xml), ["fixture_name", "fixture_status"]);
+});
+test("explicit model selection rejects a missing requested model and accepts a matching site", async () => {
+  assert.equal(await chooseDataModel("enhanced", async name => name === "mspp_website"), "enhanced");
+  assert.equal(await chooseDataModel(undefined, async name => name === "adx_website"), "standard");
+  await assert.rejects(chooseDataModel(undefined, async () => false), /neither website record/);
+});
 test("Dataverse reader follows pagination using GET without leaking tokens off-origin", async () => {
   const requests: { url: string; method: string | undefined }[] = [];
   const fake: typeof fetch = async (input, init) => {

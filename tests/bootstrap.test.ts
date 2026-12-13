@@ -68,7 +68,7 @@ test("launcher preserves an explicitly configured restrictive PowerShell policy"
       env: { ...process.env, PSExecutionPolicyPreference: "AllSigned" },
     });
     assert.equal(result.status, 1, result.error?.message);
-    assert.match(result.stdout + result.stderr, /not digitally signed|running scripts is disabled/);
+    assert.match(result.stdout + result.stderr, /not\s+digitally\s+signed|running scripts is disabled/);
     assert.doesNotMatch(result.stdout, /Downloading Node\.js|Installing locked npm dependencies/);
   });
 
@@ -137,5 +137,40 @@ test("checksum mismatch and download failure cannot install or execute a runtime
       catch { if ($_.Exception.Message -ne 'Synthetic network denied') { throw } }
       if (Test-Path -LiteralPath $runtimeRoot) { throw 'Failed download persisted a runtime' }
     `);
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  });
+
+test("bootstrap refuses unsupported architecture and ambiguous checksum manifests without downloading",
+  { skip: process.platform !== "win32" }, async () => {
+    const result = await runBootstrap(`
+      $env:PROCESSOR_ARCHITEW6432 = ''
+      $env:PROCESSOR_ARCHITECTURE = 'x86'
+      function Invoke-WebRequest { throw 'Unexpected network request' }
+      $runtimeRoot = Join-Path $env:LOCALAPPDATA 'PortalScope\\runtimes'
+      try { Install-PortalScopeNode -RuntimeRoot $runtimeRoot; throw 'Unsupported architecture accepted' }
+      catch { if ($_.Exception.Message -notmatch '64-bit Windows') { throw } }
+      $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+      function Invoke-WebRequest {
+        param($Uri, $OutFile, [switch]$UseBasicParsing)
+        if ($OutFile) { throw 'Ambiguous manifest must not download archive' }
+        return [pscustomobject]@{ Content = (('a' * 64) + '  node-v24.0.0-win-x64.zip' + "\`n" +
+          ('b' * 64) + '  node-v24.1.0-win-x64.zip') }
+      }
+      try { Install-PortalScopeNode -RuntimeRoot $runtimeRoot; throw 'Ambiguous manifest accepted' }
+      catch { if ($_.Exception.Message -notmatch 'exactly one') { throw } }
+      if (Test-Path -LiteralPath $runtimeRoot) { throw 'Failed manifest created a runtime' }
+    `);
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  });
+
+test("bootstrap rejects failing npm even if Node reports a supported version",
+  { skip: process.platform !== "win32" }, async () => {
+    const result = await runBootstrap(`
+      $node = Join-Path $env:BOOTSTRAP_FIXTURE 'node.cmd'
+      if (Get-PortalScopeNodeInfo -NodePath $node) { throw 'Failed npm accepted' }
+    `, async directory => {
+      await writeFile(join(directory, "node.cmd"), "@echo off\r\necho v24.0.0\r\n");
+      await writeFile(join(directory, "npm.cmd"), "@echo off\r\nexit /b 1\r\n");
+    });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
   });

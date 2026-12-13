@@ -144,6 +144,15 @@ npm run runtime
 
 Browser tests use isolated state and in-memory portal responses. They cover React interactions, approval, source review, evidence, responsive layout, response-path assertions, excluded columns, and mutation guards. They do not operate a real Power Pages environment.
 
+For coverage, install Chromium first and run:
+
+```powershell
+npm run coverage:node
+npm run coverage:ui
+```
+
+Node's experimental V8 report covers loaded application TypeScript and JavaScript modules and excludes dependencies, tests, fixtures and configuration. It does not include unloaded modules, PowerShell, CSS or frontend execution; callbacks executed in the browser by `page.evaluate` are not counted as covered by Node. The runtime browser integration tests skip when Chromium or a required graphical display is unavailable; a skipped test does not provide coverage. The separate UI report counts mapped original source lines with at least one executed generated segment; it is not statement, branch or function coverage and excludes unmapped lines. Neither metric establishes live tenant behavior or release qualification.
+
 For Windows setup changes, run `node --test tests\setup.test.ts` for isolated setup scenarios and `& ".\Start PortalScope.cmd" --check` to check the actual checkout. The latter does not verify live-environment access or start the server.
 
 For runtime bootstrap changes, include `tests\bootstrap.test.ts` in the same Node test run. [bootstrap.ps1](./tools/bootstrap.ps1) runs before Node is available, verifies official archive hashes, installs only into per-user storage, and changes PATH only inside its child process. The launcher uses process-only `RemoteSigned` only when every policy scope is undefined; it must not override configured policies or bypass downloaded-file signature checks. Tests use synthetic archives and mocked downloads, never install a system runtime or contact a tenant. Preserve inspection-only behavior.
@@ -188,7 +197,7 @@ G1 checks wildcard settings, inventory completeness, and eligible allow lists. G
 
 ### Clean-checkout release validation
 
-[Local release validation CI](./.github/workflows/local-validation.yml) is configured for a fresh Windows checkout on stable Node 24 (within the package engine range). It runs `npm ci`, typecheck, the Node suite, a fresh build, Chromium installation and the isolated Playwright suite. It has read-only repository permissions, does not persist checkout credentials or use tenant secrets, and uploads command logs, browser reports and failure traces for 14 days. The npm lockfile pins installed packages; Node's stable 24.x line receives updates.
+[Local release validation CI](./.github/workflows/local-validation.yml) is configured for a fresh Windows checkout on stable Node 24 (within the package engine range). It runs `npm ci`, typecheck, the Node suite, a fresh build, Chromium installation, the isolated Playwright suite and the Node/UI coverage commands. It has read-only repository permissions, does not persist checkout credentials or use tenant secrets, and uploads command logs, browser reports and failure traces for 14 days. The npm lockfile pins installed packages; Node's stable 24.x line receives updates.
 
 Workflow configuration is not a successful CI run. A release reviewer must inspect the **actual run for the exact revision**, all step exit codes and artifacts; failed/missing jobs remain failures/gaps. Local mock results are not live qualification, independent business-user usability, clean-machine installation evidence or a production approval. Inspect artifacts before sharing and do not add tenant credentials or live endpoints to these tests.
 

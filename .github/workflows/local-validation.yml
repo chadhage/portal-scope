@@ -56,6 +56,12 @@ jobs:
         run: |
           npm run runtime -- --reporter=list,html,junit 2>&1 | Tee-Object -FilePath validation-browser.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Node and browser UI coverage
+        run: |
+          npm run coverage:node 2>&1 | Tee-Object -FilePath validation-node-coverage.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run coverage:ui 2>&1 | Tee-Object -FilePath validation-ui-coverage.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain local validation evidence (not live qualification)
         if: always()
         uses: actions/upload-artifact@v4

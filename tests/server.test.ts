@@ -1,0 +1,446 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID, createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createServer, get as httpGet } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { startCockpit, runningCockpit } from "../cockpit/server.ts";
+import type { Mission, Target } from "../cockpit/types.ts";
+
+async function fixture(t: { after(fn: () => Promise<void>): void }) {
+  const directory = await mkdtemp(resolve(".server-test-"));
+  const previous = process.env.AZURE_CONFIG_DIR;
+  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] });
+  t.after(async () => {
+    try { await cockpit.close(); } finally {
+      if (previous === undefined) delete process.env.AZURE_CONFIG_DIR;
+      else process.env.AZURE_CONFIG_DIR = previous;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  const headers = { Authorization: `Bearer ${cockpit.accessKey}`, "Content-Type": "application/json" };
+  const get = (path: string, extra: Record<string, string> = {}) => fetch(cockpit.origin + path, { headers: { ...headers, ...extra } });
+  const post = (path: string, value: unknown, extra: Record<string, string> = {}) =>
+    fetch(cockpit.origin + path, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(value) });
+  return { cockpit, directory, headers, get, post };
+}
+
+const targetInput = (environment: "uat" | "prod" = "uat") => ({
+  name: "API fixture", environment, orgUrl: "https://fixture.crm.dynamics.com",
+  siteUrl: "https://fixture.powerappsportals.com", siteId: randomUUID(),
+});
+
+test("HTTP boundaries enforce host, key, origin, JSON and route validation", async t => {
+  const { cockpit, get, post, headers } = await fixture(t);
+  const health = await fetch(cockpit.origin + "/health");
+  assert.deepEqual(await health.json(), { status: "ready", service: "power-pages-cockpit" });
+  assert.equal(health.headers.get("x-frame-options"), "DENY");
+  assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+  const notice = await fetch(cockpit.origin + "/disclaimer");
+  assert.equal(notice.status, 200);
+  assert.equal(await notice.text(), await readFile("DISCLAIMER.md", "utf8"));
+  assert.match(notice.headers.get("content-security-policy")!, /default-src 'none'/);
+  assert.equal((await fetch(cockpit.origin + "/api/state")).status, 401);
+  const hostStatus = await new Promise<number | undefined>((resolveStatus, reject) => {
+    httpGet(cockpit.origin + "/health", { headers: { Host: "attacker.invalid" } }, response => {
+      response.resume();
+      resolveStatus(response.statusCode);
+    }).on("error", reject);
+  });
+  assert.equal(hostStatus, 403);
+  assert.equal((await get("/api/state", { Origin: "https://attacker.invalid" })).status, 403);
+  assert.equal((await get("/api/state", { Origin: cockpit.origin })).status, 200);
+  assert.equal((await get("/api/state", { Origin: `http://localhost:${new URL(cockpit.origin).port}` })).status, 200);
+  assert.equal((await get("/api/state?history=bad")).status, 422);
+  assert.equal((await get("/api/unknown")).status, 404);
+  assert.equal((await fetch(cockpit.origin + "/api/targets", { method: "POST", headers: { Authorization: headers.Authorization }, body: "{}" })).status, 415);
+  assert.equal((await fetch(cockpit.origin + "/api/targets", { method: "POST", headers, body: "{" })).status, 400);
+  assert.equal((await post("/api/targets", { name: "bad" })).status, 422);
+  assert.equal((await post("/api/sites", { orgUrl: "http://invalid" })).status, 422);
+  assert.equal((await post("/api/auth/login", { confirmed: false })).status, 422);
+  const tooLarge = await fetch(cockpit.origin + "/api/targets", { method: "POST", headers, body: JSON.stringify({ data: "x".repeat(1024 * 1024) }) });
+  assert.equal(tooLarge.status, 413);
+  assert.match((await tooLarge.json() as { error: string }).error, /1 MB/);
+  assert.equal((await fetch(cockpit.origin + "/health", { method: "POST" })).status, 405);
+});
+
+test("target profiles and journeys enforce target ownership and production safety", async t => {
+  const { cockpit, get, post } = await fixture(t);
+  const create = async (environment: "uat" | "prod") => {
+    const response = await post("/api/targets", targetInput(environment));
+    assert.equal(response.status, 201);
+    return await response.json() as { id: string };
+  };
+  const uat = await create("uat"), prod = await create("prod");
+  assert.equal((await post(`/api/targets/${randomUUID()}/watch`, { minutes: 15 })).status, 404);
+  assert.equal((await post(`/api/targets/${uat.id}/watch`, { minutes: 5 })).status, 422);
+  const watching = await post(`/api/targets/${uat.id}/watch`, { minutes: 15 });
+  assert.equal((await watching.json() as { monitorMinutes: number }).monitorMinutes, 15);
+  const profileResponse = await post(`/api/targets/${uat.id}/profiles`, { name: "Anonymous", anonymous: true });
+  assert.equal(profileResponse.status, 201);
+  const profile = await profileResponse.json() as { id: string; status: string };
+  assert.equal(profile.status, "ANONYMOUS");
+  const imported = await post(`/api/targets/${uat.id}/profiles`, { name: "Imported", storageState: {
+    cookies: [], origins: [{ origin: "https://fixture.powerappsportals.com", localStorage: [{ name: "fixture", value: "fixture-session-secret-325" }] }],
+  } });
+  assert.equal(imported.status, 201);
+  assert.equal((await imported.json() as { status: string }).status, "READY");
+  const stateText = await (await get("/api/state")).text();
+  assert.equal(stateText.includes("fixture-session-secret-325"), false);
+  assert.equal((await post(`/api/profiles/${profile.id}/finish`, { confirmed: true, cancel: true })).status, 500);
+  const storedProfile = (await cockpit.store.profiles()).find(row => row.id === profile.id)!;
+  let finishCalls = 0;
+  t.mock.method(cockpit.engine.runtime, "finish", async (id: string, cancel?: boolean) => {
+    assert.equal(id, profile.id); assert.equal(cancel, true); finishCalls++;
+    return { ...storedProfile, status: "CANCELLED" };
+  });
+  assert.equal((await post(`/api/profiles/${profile.id}/finish`, { confirmed: false, cancel: true })).status, 422);
+  assert.equal(finishCalls, 0);
+  const finished = await post(`/api/profiles/${profile.id}/finish`, { confirmed: true, cancel: true });
+  assert.equal((await finished.json() as { status: string }).status, "CANCELLED");
+  assert.equal(finishCalls, 1);
+  const journey = { name: "Feature", profileId: profile.id, steps: [{ action: "visible", selector: "#feature" }] };
+  assert.equal((await post(`/api/targets/${prod.id}/journeys`, journey)).status, 422);
+  assert.equal((await post(`/api/targets/${uat.id}/journeys`, { ...journey, steps: [
+    { action: "fill", selector: "#password", value: "not-a-secret" }, ...journey.steps,
+  ] })).status, 422);
+  const saved = await post(`/api/targets/${uat.id}/journeys`, journey);
+  assert.equal(saved.status, 201);
+  assert.equal((await saved.json() as { targetId: string }).targetId, uat.id);
+  const prodProfile = await post(`/api/targets/${prod.id}/profiles`, { name: "Anonymous", anonymous: true });
+  const prodId = (await prodProfile.json() as { id: string }).id;
+  const denied = await post(`/api/targets/${prod.id}/journeys`, { ...journey, profileId: prodId, steps: [
+    { action: "click", selector: "#edit" }, ...journey.steps,
+  ] });
+  assert.equal(denied.status, 422);
+  assert.match((await denied.json() as { error: string }).error, /Production journeys/);
+  assert.equal((await cockpit.store.journeys()).length, 1);
+});
+
+test("synthetic mission routes support review, snippets, approval and evidence", async t => {
+  const { cockpit, get, post } = await fixture(t);
+  assert.equal((await post("/api/missions", {})).status, 422);
+  assert.equal((await post("/api/missions", { synthetic: true, targetId: randomUUID() })).status, 422);
+  assert.equal((await post("/api/missions", { targetId: randomUUID() })).status, 404);
+  assert.equal((await get(`/api/missions/${randomUUID()}`)).status, 404);
+  const response = await post("/api/missions", { synthetic: true, blockedExample: true });
+  assert.equal(response.status, 202);
+  const { id } = await response.json() as { id: string };
+  const blocked = await cockpit.engine.wait(id);
+  assert.equal(blocked.status, "BLOCKED");
+  assert.ok(blocked.scan);
+  const entry = blocked.scan.files[0]!;
+  const snippet = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent(entry.path)}&line=1`);
+  assert.equal(snippet.status, 200);
+  assert.equal((await snippet.json() as { hash: string }).hash, entry.sha256);
+  assert.equal((await get(`/api/missions/${id}/snippet?file=unknown&line=1`)).status, 404);
+  assert.equal((await get(`/api/missions/${id}/snippet?file=unknown&line=0`)).status, 422);
+  const call = blocked.scan.calls.find(item => item.status === "UNRESOLVED");
+  assert.ok(call);
+  const resolution = { callId: call.id, sourceHash: call.sourceHash, method: "GET", url: "/_api/fixture_orders?$select=fixture_name",
+    entitySet: "fixture_orders", columns: { fixture_order: ["fixture_name"] },
+    note: "Reviewed the synthetic fixture request.", confirmed: true };
+  const resolved = await post(`/api/missions/${id}/resolve`, resolution);
+  assert.equal(resolved.status, 200);
+  const ready = await resolved.json() as { status: string; plan: { hash: string } };
+  assert.equal(ready.status, "READY");
+  assert.equal((await post(`/api/missions/${id}/approve`, { planHash: "0".repeat(64), confirmed: true })).status, 409);
+  assert.equal((await post(`/api/missions/${id}/approve`, { planHash: ready.plan.hash, confirmed: true })).status, 202);
+  assert.equal((await cockpit.engine.wait(id)).status, "VERIFIED");
+  assert.equal((await get(`/api/missions/${id}`)).status, 200);
+  const evidence = await get(`/api/missions/${id}/evidence`);
+  assert.equal(evidence.status, 200);
+  assert.equal((await evidence.json() as { format: string }).format, "power-pages-cockpit/v1");
+  assert.equal((await post(`/api/missions/${id}/verify`, {})).status, 202);
+  await cockpit.engine.wait(id);
+  assert.equal((await post(`/api/missions/${id}/cancel`, { confirmed: true })).status, 409);
+  let cancelled: string | undefined;
+  t.mock.method(cockpit.engine, "cancel", (missionId: string) => { cancelled = missionId; });
+  assert.equal((await post(`/api/missions/${id}/cancel`, { confirmed: false })).status, 422);
+  assert.equal(cancelled, undefined);
+  assert.equal((await post(`/api/missions/${id}/cancel`, { confirmed: true })).status, 202);
+  assert.equal(cancelled, id);
+  assert.equal((await post(`/api/missions/${id}/external-verify`, { planHash: ready.plan.hash, confirmed: true,
+    note: "Synthetic external confirmation" })).status, 409);
+});
+
+test("static assets are scoped, typed and served with an inline-script CSP", async t => {
+  const directory = await mkdtemp(resolve(".server-assets-"));
+  const previous = process.env.AZURE_CONFIG_DIR;
+  const ui = join(directory, "dist", "ui");
+  await mkdir(join(ui, "folder"), { recursive: true });
+  const script = "console.log('fixture');";
+  await writeFile(join(ui, "index.html"), `<script>${script}</script>`);
+  for (const [file, content] of [["app.js", "let x=1;"], ["style.css", "body{}"], ["image.svg", "<svg/>"], ["data.bin", "data"]]) {
+    await writeFile(join(ui, file!), content!);
+  }
+  const cockpit = await startCockpit({ root: directory, port: 0, dataDirectory: join(directory, "data"), toolCapabilities: [] });
+  t.after(async () => {
+    try { await cockpit.close(); } finally {
+      if (previous === undefined) delete process.env.AZURE_CONFIG_DIR; else process.env.AZURE_CONFIG_DIR = previous;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  const page = await fetch(cockpit.origin);
+  const hash = createHash("sha256").update(script).digest("base64");
+  assert.match(page.headers.get("content-security-policy")!, new RegExp(`sha256-${hash.replace(/[+]/g, "\\+")}`));
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  await writeFile(join(ui, "plain.html"), "<h1>Fixture</h1>");
+  const plain = await fetch(`${cockpit.origin}/plain.html`);
+  assert.equal(plain.status, 200);
+  assert.doesNotMatch(plain.headers.get("content-security-policy")!, /sha256-/);
+  for (const [path, type] of [["app.js", "text/javascript"], ["style.css", "text/css"], ["image.svg", "image/svg+xml"], ["data.bin", "application/octet-stream"]]) {
+    const asset = await fetch(`${cockpit.origin}/${path}`);
+    assert.equal(asset.status, 200);
+    assert.ok(asset.headers.get("content-type")?.startsWith(type!));
+    assert.equal(asset.headers.get("cache-control"), "private, max-age=3600");
+    assert.ok((await asset.text()).length);
+  }
+  assert.equal((await fetch(cockpit.origin + "/folder")).status, 404);
+  assert.equal((await fetch(cockpit.origin + "/missing.js")).status, 404);
+  assert.equal((await fetch(cockpit.origin + "/..%2foutside")).status, 403);
+});
+
+test("private launch records reject invalid, unauthenticated and mismatched instances", async t => {
+  const { cockpit, directory } = await fixture(t);
+  const filename = join(directory, "server.lock");
+  const original = await readFile(filename, "utf8");
+  const record = JSON.parse(original) as { pid: number; nonce: string; origin: string; accessKey: string };
+  try {
+    assert.equal((await runningCockpit(directory))?.origin, cockpit.origin);
+    await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] }), /already owns/);
+    await writeFile(filename, "{");
+    await assert.rejects(runningCockpit(directory), /invalid/);
+    await writeFile(filename, JSON.stringify({ pid: process.pid }));
+    await assert.rejects(runningCockpit(directory), /invalid/);
+    await writeFile(filename, JSON.stringify({ ...record, origin: "https://example.invalid" }));
+    await assert.rejects(runningCockpit(directory), /no valid private launch record/);
+    await writeFile(filename, JSON.stringify({ ...record, accessKey: "0".repeat(64) }));
+    await assert.rejects(runningCockpit(directory), /could not authenticate/);
+    await writeFile(filename, JSON.stringify({ ...record, nonce: randomUUID() }));
+    await assert.rejects(runningCockpit(directory), /identity does not match/);
+    const impostor = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ nonce: "invalid" }));
+    });
+    await new Promise<void>(resolveListen => impostor.listen(0, "127.0.0.1", resolveListen));
+    try {
+      const address = impostor.address();
+      assert.ok(address && typeof address !== "string");
+      await writeFile(filename, JSON.stringify({ ...record, origin: `http://127.0.0.1:${address.port}` }));
+      await assert.rejects(runningCockpit(directory), /identity does not match/);
+    } finally { await new Promise<void>((resolveClose, reject) => impostor.close(error => error ? reject(error) : resolveClose())); }
+  } finally { await writeFile(filename, original); }
+});
+
+test("administrative intake and assessments preserve their unverified and historical status", async t => {
+  const { get, post } = await fixture(t);
+  const manifest = {
+    contractVersion: 1, orgUrl: "https://fixture.crm.dynamics.com", environment: "uat", source: "pac",
+    capturedAt: "2026-12-12T00:00:00.000Z", evidenceReference: "Synthetic administrative fixture only", sites: [],
+  };
+  assert.equal((await post("/api/environment-assessments", { administrativeInventoryId: randomUUID() })).status, 404);
+  const intake = await post("/api/administrative-inventories", manifest);
+  assert.equal(intake.status, 201);
+  const record = await intake.json() as { id: string; independentVerification: string };
+  assert.equal(record.independentVerification, "UNVERIFIED");
+  const list = await (await get("/api/administrative-inventories")).json() as { records: unknown[]; notice: string };
+  assert.equal(list.records.length, 1);
+  assert.match(list.notice, /not independently authenticated/);
+  const created = await post("/api/environment-assessments", { administrativeInventoryId: record.id });
+  assert.equal(created.status, 201);
+  const assessments = await (await get("/api/environment-assessments")).json() as { records: { historicalSnapshot: boolean }[]; notice: string };
+  assert.equal(assessments.records[0]?.historicalSnapshot, true);
+  assert.match(assessments.notice, /do not establish/);
+});
+
+test("handoff and external routes reject unqualified synthetic missions after validating input", async t => {
+  const { cockpit, post } = await fixture(t);
+  const created = await post("/api/missions", { synthetic: true });
+  const { id } = await created.json() as { id: string };
+  const mission = await cockpit.engine.wait(id);
+  assert.ok(mission.plan);
+  const hash = mission.plan.hash;
+  const approvalId = randomUUID();
+  const prefix = `/api/missions/${id}/handoff`;
+  assert.equal((await post(`${prefix}/draft`, { confirmed: false })).status, 422);
+  assert.equal((await post(`${prefix}/draft`, { confirmed: true })).status, 409);
+  const approval = {
+    target: { id: mission.target.id, orgUrl: mission.target.orgUrl, siteUrl: mission.target.siteUrl,
+      siteId: mission.target.siteId, environment: mission.target.environment, dataModel: "standard" },
+    planHash: hash, artifactDigest: "a".repeat(64), confirmed: true, reviewer: "Fixture reviewer",
+    note: "Synthetic review fixture only", expiresAt: new Date(Date.now() + 60000).toISOString(),
+  };
+  assert.equal((await post(`${prefix}/approve`, approval)).status, 409);
+  assert.equal((await post(`${prefix}/revoke`, { approvalId, confirmed: true })).status, 409);
+  assert.equal((await post(`${prefix}/prepare`, { approvalId, confirmed: true })).status, 409);
+  assert.equal((await post(`${prefix}/declare`, { declarationId: randomUUID(), artifactDigest: approval.artifactDigest,
+    planHash: hash, declaredStatus: "UNKNOWN", confirmed: true, note: "Synthetic declaration only" })).status, 409);
+  assert.equal((await post(`/api/missions/${id}/external-verify`, { planHash: hash,
+    confirmed: true, note: "Synthetic declaration only" })).status, 409);
+
+  const calls: string[] = [];
+  t.mock.method(cockpit.engine, "draftHandoff", async (missionId: string) => {
+    assert.equal(missionId, id); calls.push("draft"); return mission;
+  });
+  t.mock.method(cockpit.engine, "approveHandoff", async (missionId: string, input: Parameters<typeof cockpit.engine.approveHandoff>[1]) => {
+    assert.equal(missionId, id); assert.equal(input.artifactDigest, approval.artifactDigest);
+    calls.push("approve"); return mission;
+  });
+  t.mock.method(cockpit.engine, "prepareHandoff", async (missionId: string, supplied: string) => {
+    assert.equal(missionId, id); assert.equal(supplied, approvalId); calls.push("prepare"); return mission;
+  });
+  t.mock.method(cockpit.engine, "revokeHandoff", async (missionId: string, supplied: string) => {
+    assert.equal(missionId, id); assert.equal(supplied, approvalId); calls.push("revoke"); return mission;
+  });
+  t.mock.method(cockpit.engine, "declareExternal", async (missionId: string, input: Parameters<typeof cockpit.engine.declareExternal>[1]) => {
+    assert.equal(missionId, id); assert.equal(input.declaredStatus, "UNKNOWN"); calls.push("declare"); return mission;
+  });
+  assert.equal((await post(`${prefix}/draft`, { confirmed: true })).status, 200);
+  assert.equal((await post(`${prefix}/approve`, approval)).status, 200);
+  assert.equal((await post(`${prefix}/prepare`, { approvalId, confirmed: true })).status, 200);
+  assert.equal((await post(`${prefix}/revoke`, { approvalId, confirmed: true })).status, 200);
+  assert.equal((await post(`${prefix}/declare`, { declarationId: randomUUID(), artifactDigest: approval.artifactDigest,
+    planHash: hash, declaredStatus: "UNKNOWN", confirmed: true, note: "Synthetic declaration only" })).status, 200);
+  assert.deepEqual(calls, ["draft", "approve", "prepare", "revoke", "declare"]);
+});
+
+test("damaged mission history blocks assessment creation while preserving the original record", async t => {
+  const { cockpit, directory, get, post } = await fixture(t);
+  const file = join(directory, "missions", `${randomUUID()}.json`);
+  await writeFile(file, "{damaged history");
+  const intake = await post("/api/administrative-inventories", {
+    contractVersion: 1, orgUrl: "https://fixture.crm.dynamics.com", environment: "uat", source: "pac",
+    capturedAt: "2026-12-12T00:00:00.000Z", evidenceReference: "Synthetic inventory only", sites: [],
+  });
+  assert.equal(intake.status, 201);
+  const { id } = await intake.json() as { id: string };
+  const denied = await post("/api/environment-assessments", { administrativeInventoryId: id });
+  assert.equal(denied.status, 409);
+  assert.match((await denied.json() as { error: string }).error, /history is incomplete/i);
+  const result = await (await get("/api/environment-assessments")).json() as { historyDiagnostics: unknown[]; notice: string };
+  assert.equal(result.historyDiagnostics.length, 1);
+  assert.match(result.notice, /incomplete/i);
+  assert.equal(await readFile(file, "utf8"), "{damaged history");
+  assert.equal((await cockpit.store.environmentAssessments()).length, 0);
+});
+
+test("live source snippets refuse changed files", async t => {
+  const { cockpit, directory, get, post } = await fixture(t);
+  const response = await post("/api/missions", { synthetic: true });
+  const { id } = await response.json() as { id: string };
+  const mission = await cockpit.engine.wait(id);
+  assert.ok(mission.scan);
+  const entry = mission.scan.files[0]!;
+  const original = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent(entry.path)}&line=1`);
+  const text = (await original.json() as { text: string }).text;
+  await writeFile(join(directory, entry.path), text);
+  mission.mode = "live";
+  mission.scan.sourceRoot = directory;
+  await cockpit.store.saveMission(mission);
+  const result = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent(entry.path)}&line=1`);
+  assert.equal(result.status, 200);
+  await writeFile(join(directory, entry.path), text + "\n// changed");
+  const changed = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent(entry.path)}&line=1`);
+  assert.equal(changed.status, 409);
+  assert.match((await changed.json() as { error: string }).error, /source file changed/i);
+  mission.scan.files[0]!.path = "../outside.js";
+  await cockpit.store.saveMission(mission);
+  const traversal = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent("../outside.js")}&line=1`);
+  assert.equal(traversal.status, 403);
+});
+
+test("history pagination and development origins are explicit opt-ins", async t => {
+  const { cockpit, get, post } = await fixture(t);
+  const created = await post("/api/missions", { synthetic: true });
+  const id = (await created.json() as { id: string }).id;
+  const mission = await cockpit.engine.wait(id);
+  for (let index = 0; index < 50; index++) {
+    await cockpit.store.saveMission({ ...mission, id: randomUUID() });
+  }
+  const recent = await (await get("/api/state")).json() as { missions: unknown[] };
+  const all = await (await get("/api/state?history=all")).json() as { missions: unknown[] };
+  assert.equal(recent.missions.length, 50);
+  assert.equal(all.missions.length, 51);
+  const previous = process.env.COCKPIT_DEV;
+  try {
+    process.env.COCKPIT_DEV = "0";
+    assert.equal((await get("/api/state", { Origin: "http://localhost:5173" })).status, 403);
+    process.env.COCKPIT_DEV = "1";
+    assert.equal((await get("/api/state", { Origin: "http://localhost:5173" })).status, 200);
+    assert.equal((await get("/api/state", { Origin: "http://127.0.0.1:5173" })).status, 200);
+    assert.equal((await get("/api/state", { Origin: "http://attacker.invalid:5173" })).status, 403);
+  } finally {
+    if (previous === undefined) delete process.env.COCKPIT_DEV; else process.env.COCKPIT_DEV = previous;
+  }
+});
+
+test("watch skips pending work and recent scans, then schedules a due target", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { cockpit, post } = await fixture(t);
+  const response = await post("/api/targets", { ...targetInput(), monitorMinutes: 15 });
+  const { id } = await response.json() as { id: string };
+  const sampleResponse = await post("/api/missions", { synthetic: true });
+  const sampleId = (await sampleResponse.json() as { id: string }).id;
+  const sample = await cockpit.engine.wait(sampleId);
+  const target = (await cockpit.store.targets())[0]!;
+  let missions: Mission[] = [];
+  t.mock.method(cockpit.store, "targets", async () => [target]);
+  t.mock.method(cockpit.store, "missions", async () => missions);
+  let observed!: (id: string) => void;
+  const scheduled = new Promise<string>(resolveScheduled => { observed = resolveScheduled; });
+  let calls = 0;
+  t.mock.method(cockpit.engine, "create", async (target?: Target) => {
+    assert.ok(target);
+    calls++;
+    observed(target.id);
+    return sample;
+  });
+  const tick = async () => { t.mock.timers.tick(60000); await new Promise<void>(resolveTurn => setImmediate(resolveTurn)); };
+  target.monitorMinutes = 0;
+  await tick();
+  assert.equal(calls, 0);
+  target.monitorMinutes = 15;
+  missions = [{ ...sample, mode: "live", target, status: "BLOCKED", createdAt: "2000-01-01T00:00:00.000Z" }];
+  await tick();
+  assert.equal(calls, 0);
+  missions = [{ ...sample, mode: "live", target, status: "VERIFIED", createdAt: new Date().toISOString() }];
+  await tick();
+  assert.equal(calls, 0);
+  missions = [{ ...sample, mode: "live", target, status: "READY", createdAt: "2000-01-01T00:00:00.000Z" }];
+  await tick();
+  assert.equal(calls, 0);
+  missions = [{ ...sample, mode: "live", target, status: "VERIFIED", createdAt: "2000-01-01T00:00:00.000Z" }];
+  t.mock.timers.tick(60000);
+  assert.equal(await scheduled, id);
+  assert.equal(calls, 1);
+});
+
+test("startup rejects invalid keys and busy ports without leaving a lock", async t => {
+  const directory = await mkdtemp(resolve(".server-startup-"));
+  const otherDirectory = join(directory, "other");
+  const previous = process.env.AZURE_CONFIG_DIR;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AZURE_CONFIG_DIR; else process.env.AZURE_CONFIG_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+  assert.equal(await runningCockpit(directory), undefined);
+  await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: directory,
+    accessKey: "too short", toolCapabilities: [] }), /at least 24/);
+  assert.equal(await runningCockpit(directory), undefined);
+  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] });
+  try {
+    await assert.rejects(startCockpit({ root: resolve("."), port: Number(new URL(cockpit.origin).port),
+      dataDirectory: otherDirectory, toolCapabilities: [] }), /EADDRINUSE/);
+    assert.equal(await runningCockpit(otherDirectory), undefined);
+  } finally { await cockpit.close(); }
+  assert.equal(await runningCockpit(directory), undefined);
+  const child = await promisify(execFile)(process.execPath, ["-e", "process.stdout.write(String(process.pid))"]);
+  await writeFile(join(directory, "server.lock"), JSON.stringify({ pid: Number(child.stdout), nonce: randomUUID() }));
+  assert.equal(await runningCockpit(directory), undefined);
+  const reopened = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] });
+  await reopened.close();
+  assert.equal(await runningCockpit(directory), undefined);
+});

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ReadOnlyDataverseClient } from "../inventory/client.ts";
-import { collect, discoverSites } from "../cockpit/collect.ts";
+import { collect, credentialFor, discoverSites } from "../cockpit/collect.ts";
 import { assessEnvironment } from "../cockpit/environment.ts";
 import type { Target } from "../cockpit/types.ts";
 
@@ -60,6 +60,37 @@ test("reader rejects denied malformed repeated and off-origin later pages instea
     await assert.rejects(reader.list("rows"), expected);
     assert.equal(calls, 2);
   }
+});
+
+test("reader rejects unsafe organization and request URLs before requesting credentials", async () => {
+  for (const org of ["not a url", "http://org.example.invalid", "https://user:password@org.example.invalid"]) {
+    assert.throws(() => new ReadOnlyDataverseClient(org, credential), /HTTPS URL/);
+  }
+  const reader = new ReadOnlyDataverseClient(orgUrl, {
+    getToken: async () => { throw new Error("Credentials should not be requested"); },
+  }, transport(() => { throw new Error("Transport should not be called"); }));
+  for (const path of ["https://[", "/api/data/v9.2/%ZZ", "/api/data/v9.2/rows#fragment"]) {
+    await assert.rejects(reader.get(path), /Invalid Dataverse request path|must remain within/);
+  }
+});
+
+test("reader reports credential, network, invalid JSON and unsafe final response errors", async () => {
+  const failedCredential = new ReadOnlyDataverseClient(orgUrl, { getToken: async () => {
+    throw new Error("synthetic credential failure");
+  } }, transport(() => { throw new Error("Transport must not be called"); }));
+  await assert.rejects(failedCredential.get("rows"), /credential acquisition failed/);
+  const failedNetwork = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => {
+    throw new Error("synthetic network failure");
+  }));
+  await assert.rejects(failedNetwork.get("rows"), /network error or request timeout/);
+  const invalidJson = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => new Response("{bad")));
+  await assert.rejects(invalidJson.get("rows"), /invalid JSON/);
+  const redirected = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => {
+    const response = Response.json({ value: [] });
+    Object.defineProperty(response, "url", { value: "https://other.example.invalid/api/data/v9.2/rows" });
+    return response;
+  }));
+  await assert.rejects(redirected.list("rows"), /unsafe response origin or path/);
 });
 
 test("discovery reads paginated mixed models using injected mock transport only", async () => {
@@ -176,4 +207,173 @@ test("actual collection rejects denied setting pagination and unnamed settings r
   await assert.rejects(collect(target, credential, collectionTransport([
     { adx_sitesettingid: "unnamed", adx_name: null, adx_value: "*" },
   ])), /name is missing or not text/);
+});
+
+type MockOptions = {
+  prefix?: "adx" | "mspp";
+  settings?: Record<string, unknown>[];
+  roles?: Record<string, unknown>[];
+  permissions?: Record<string, unknown>[];
+  relationships?: Record<string, unknown>[];
+  views?: Record<string, unknown>[];
+  override?: (url: URL) => Response | undefined;
+};
+
+function completeCollectionTransport(options: MockOptions = {}): typeof fetch {
+  const prefix = options.prefix ?? "adx";
+  return transport(url => {
+    const overridden = options.override?.(url);
+    if (overridden) return overridden;
+    const path = decodeURIComponent(url.pathname);
+    if (path.endsWith("/Attributes")) return Response.json({ value: [
+      { LogicalName: "name", AttributeType: "String" },
+      { LogicalName: "ownerid", AttributeType: "Owner" },
+      { LogicalName: "customerid", AttributeType: "Customer" },
+      { LogicalName: "parentid", AttributeType: "Lookup" },
+    ] });
+    if (path.endsWith("/ManyToOneRelationships")) return Response.json({ value: [
+      { ReferencingEntityNavigationPropertyName: "parent", ReferencedEntity: "account", ReferencingAttribute: "parentid" },
+      { ReferencingEntityNavigationPropertyName: null, ReferencedEntity: "account", ReferencingAttribute: "parentid" },
+    ] });
+    if (path.endsWith("/OneToManyRelationships")) return Response.json({ value: [
+      { ReferencedEntityNavigationPropertyName: "children", ReferencingEntity: "contact" },
+      { ReferencedEntityNavigationPropertyName: "invalid", ReferencingEntity: null },
+    ] });
+    if (path.endsWith("/ManyToManyRelationships")) return Response.json({ value: options.relationships ?? [{
+      Entity1LogicalName: `${prefix}_entitypermission`, Entity2LogicalName: `${prefix}_webrole`,
+      Entity1NavigationPropertyName: "roles", Entity2NavigationPropertyName: "permissions",
+    }] });
+    const metadata = /EntityDefinitions\(LogicalName='([^']+)'\)/.exec(path);
+    if (metadata) {
+      const name = metadata[1]!;
+      if (name === "account") return Response.json({ ...definition(name), IsActivity: false, IsCustomEntity: false });
+      if ([`${prefix}_website`, `${prefix}_sitesetting`, `${prefix}_webrole`, `${prefix}_entitypermission`].includes(name)) {
+        return Response.json(definition(name));
+      }
+      return new Response(null, { status: 404 });
+    }
+    if (path.includes(`${prefix}_websites(${target.siteId})`)) return Response.json({ id: target.siteId });
+    if (path.endsWith(`${prefix}_sitesettings`)) return Response.json({ value: options.settings ?? [] });
+    if (path.endsWith(`${prefix}_webroles`)) return Response.json({ value: options.roles ?? [] });
+    if (path.endsWith(`${prefix}_entitypermissions`)) return Response.json({ value: options.permissions ?? [] });
+    if (path.endsWith("savedqueries")) return Response.json({ value: options.views ?? [] });
+    throw new Error(`Unexpected mock request: ${path}`);
+  });
+}
+
+test("collector maps enhanced metadata, public view, navigations and role permissions from real requests", async () => {
+  const requests: string[] = [];
+  const settings = [
+    { mspp_sitesettingid: "fields", mspp_name: "Webapi/account/fields", mspp_value: "*", "@odata.etag": 'W/"1"' },
+    { mspp_sitesettingid: "view", mspp_name: "Webapi/account/usefieldsfromview", mspp_value: " TRUE " },
+    { mspp_sitesettingid: "null", mspp_name: "Webapi/error/innererror", mspp_value: null },
+    { mspp_name: "unrelated", mspp_value: 42 },
+  ];
+  const roleAttributes = { mspp_name: "Readers", mspp_nested: { flag: true, number: 2, empty: null, list: ["x", false] }, _mspp_ref: "ref" };
+  const permissionAttributes = { mspp_name: "Read account", mspp_entityname: "account", mspp_read: true };
+  const fake = completeCollectionTransport({
+    prefix: "mspp", settings,
+    roles: [{ mspp_webroleid: "role-1", ...roleAttributes, ignored: "not included" }],
+    permissions: [{ mspp_entitypermissionid: "permission-1", ...permissionAttributes, roles: [{ mspp_webroleid: "role-1" }] }],
+    views: [{ savedqueryid: "view-1", name: "Power Pages Web API Columns", statecode: 0,
+      layoutxml: '<grid><row><cell name="name"/><cell name="ownerid"/></row></grid>' }],
+    override: url => { requests.push(decodeURIComponent(url.href)); return undefined; },
+  });
+  const { inventory, model } = await collect({
+    ...target, dataModel: "auto", siteVersion: "9.7", siteVersionEvidence: "observed",
+  }, credential, fake);
+  assert.equal(inventory.dataModel, "enhanced");
+  assert.equal(inventory.siteVersion, "9.7");
+  assert.equal(inventory.siteVersionEvidence, "observed");
+  assert.equal(model.prefix, "mspp");
+  assert.equal(model.settingsSet, "mspp_sitesettings");
+  assert.equal(inventory.settings.length, 3);
+  assert.equal(inventory.settings[0]?.etag, 'W/"1"');
+  assert.equal(inventory.settings[2]?.value, "");
+  assert.deepEqual(inventory.tables, [{
+    logicalName: "account", entitySetName: "accounts", primaryId: "accountid",
+    attributes: ["name", "ownerid", "customerid", "parentid"],
+    lookupAttributes: ["ownerid", "customerid", "parentid"],
+    navigation: { parent: { table: "account", attribute: "parentid" }, children: { table: "contact" } },
+    view: { id: "view-1", name: "Power Pages Web API Columns", public: true, active: true, columns: ["name", "ownerid"] },
+  }]);
+  assert.deepEqual(inventory.roles, [{
+    id: "role-1", name: "Readers", attributes: { mspp_webroleid: "role-1", ...roleAttributes },
+  }]);
+  assert.deepEqual(inventory.permissions, [{
+    id: "permission-1", name: "Read account", table: "account", roleIds: ["role-1"],
+    attributes: { mspp_entitypermissionid: "permission-1", ...permissionAttributes },
+  }]);
+  assert.ok(requests.some(url => url.includes("$expand=roles($select=mspp_webroleid)")));
+  assert.ok(requests.some(url => url.includes("returnedtypecode eq 'account'")));
+});
+
+test("collector supports reverse permission relationship and inactive view", async () => {
+  const { inventory } = await collect(target, credential, completeCollectionTransport({
+    settings: [{ adx_sitesettingid: "v", adx_name: "Webapi/account/usefieldsfromview", adx_value: "true" }],
+    relationships: [{ Entity1LogicalName: "adx_webrole", Entity2LogicalName: "adx_entitypermission",
+      Entity1NavigationPropertyName: "permissions", Entity2NavigationPropertyName: "assignedRoles" }],
+    permissions: [{ adx_entitypermissionid: "p", adx_name: "Permission", adx_entityname: "account",
+      assignedRoles: [{ adx_webroleid: "a" }, { adx_webroleid: "b" }] }],
+    views: [{ savedqueryid: "v", name: "Power Pages Web API Columns", statecode: 1,
+      layoutxml: '<grid><row><cell name="name"/></row></grid>' }],
+  }));
+  assert.equal(inventory.tables[0]?.view?.active, false);
+  assert.deepEqual(inventory.permissions[0]?.roleIds, ["a", "b"]);
+});
+
+test("collector records missing or duplicate views and rejects malformed view XML", async () => {
+  const settings = [{ adx_sitesettingid: "v", adx_name: "Webapi/account/usefieldsfromview", adx_value: "true" }];
+  for (const views of [[], [{}, {}]]) {
+    const { inventory } = await collect(target, credential, completeCollectionTransport({ settings, views }));
+    assert.ok(inventory.errors.some(error => error.includes(`found ${views.length}`)));
+    assert.equal(inventory.tables[0]?.view, undefined);
+  }
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    settings, views: [{ savedqueryid: "v", name: "Broken", statecode: 0, layoutxml: "<grid>" }],
+  })), /Invalid layout XML/);
+});
+
+test("collector fails closed on missing security metadata, relationships and malformed records", async () => {
+  for (const missing of ["adx_sitesetting", "adx_webrole", "adx_entitypermission"]) {
+    await assert.rejects(collect(target, credential, completeCollectionTransport({
+      override: url => decodeURIComponent(url.pathname).includes(`LogicalName='${missing}'`) ?
+        new Response(null, { status: 404 }) : undefined,
+    })), missing === "adx_sitesetting" ? /Site-setting metadata/ : /Web-role or table-permission metadata/);
+  }
+  await assert.rejects(collect(target, credential, completeCollectionTransport({ relationships: [] })), /relationship cannot be resolved/);
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    settings: [{ adx_sitesettingid: "bad", adx_name: "Webapi/account/fields", adx_value: 17 }],
+  })), /Site-setting value is not text/);
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    roles: [{ adx_webroleid: "r", adx_name: "" }],
+  })), /Too small/);
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    permissions: [{ adx_entitypermissionid: "p", adx_name: "P", adx_entityname: "account" }],
+  })), /expected array/);
+});
+
+test("discovery handles missing model metadata and untrusted domains", async () => {
+  const result = await discoverSites(connection, credential, transport(url => {
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("mspp_website")) return new Response(null, { status: 404 });
+    if (path.includes("EntityDefinitions")) return Response.json(definition("adx_website"));
+    return Response.json({ value: [
+      { adx_websiteid: "one", adx_name: "One", adx_primarydomainname: "https://not-a-domain.example" },
+      { adx_websiteid: "two", adx_name: "Two", adx_primarydomainname: null },
+    ] });
+  }));
+  assert.deepEqual(result.sites, [
+    { id: "one", name: "One", dataModel: "standard" },
+    { id: "two", name: "Two", dataModel: "standard" },
+  ]);
+});
+
+test("credential selection honors explicit tenant rules without acquiring tokens", () => {
+  assert.equal(credentialFor({ credential: "azure-cli" }).constructor.name, "AzureCliCredential");
+  assert.equal(credentialFor({ credential: "azure-cli", tenantId: "tenant" }).constructor.name, "AzureCliCredential");
+  assert.equal(credentialFor({ credential: "default" }).constructor.name, "DefaultAzureCredential");
+  assert.throws(() => credentialFor({
+    credential: "default", tenantId: `${process.env.AZURE_TENANT_ID ?? ""}-different`,
+  }), /AZURE_TENANT_ID/);
 });

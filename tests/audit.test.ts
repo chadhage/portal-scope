@@ -78,3 +78,38 @@ test("G1-G3 accept a supported view combined with an explicit list", () => {
   assert.equal(auditNames(inv).passed, true);
   assert.equal(auditCoverage(inv, scan()).passed, true);
 });
+
+test("view eligibility rejects inactive, private, incorrectly named and empty views", () => {
+  for (const view of [
+    { public: false, active: true, name: "Power Pages Web API Columns", columns: ["fixture_name"] },
+    { public: true, active: false, name: "Power Pages Web API Columns", columns: ["fixture_name"] },
+    { public: true, active: true, name: "Other view", columns: ["fixture_name"] },
+    { public: true, active: true, name: "Power Pages Web API Columns", columns: [] },
+  ]) {
+    const inv = inventory();
+    inv.settings.push({ id: "v", name: "Webapi/fixture_order/UseFieldsFromView", value: "true" });
+    inv.tables[0]!.view = { id: "v1", ...view };
+    assert.ok(auditConfig(inv).failures.some(f => f.code === "UNRESOLVED_VIEW"));
+  }
+});
+
+test("view columns must be distinct valid columns of their primary table", () => {
+  const inv = inventory();
+  inv.settings.push({ id: "v", name: "Webapi/fixture_order/UseFieldsFromView", value: "true" });
+  inv.tables[0]!.view = { id: "v1", public: true, active: true, name: "Power Pages Web API Columns",
+    columns: ["fixture_name", "fixture_name", "fixture_nonexistent"] };
+  const result = auditNames(inv);
+  assert.ok(result.failures.some(f => f.code === "DUPLICATE_COLUMN"));
+  assert.ok(result.failures.some(f => f.code === "INVALID_COLUMN"));
+});
+
+test("caller audit reports malformed paths, duplicates and disabled related tables", () => {
+  const inv = inventory();
+  inv.settings.find(setting => setting.name === "Webapi/fixture_person/enabled")!.value = "false";
+  const malformed = call();
+  malformed.url = "/_api/%ZZ";
+  const result = auditCoverage(inv, scan([malformed, { ...malformed }]));
+  assert.ok(result.failures.some(f => f.code === "INVALID_CALL_URL"));
+  assert.ok(result.failures.some(f => f.code === "DUPLICATE_CALLSITE"));
+  assert.ok(result.failures.some(f => f.code === "TABLE_NOT_ENABLED" && f.table === "fixture_person"));
+});

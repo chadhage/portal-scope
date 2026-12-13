@@ -25,6 +25,10 @@ test("settings-only manifest binds exact target values evidence and artifact wit
   assert.ok(manifest.changes.every(row => !row.after.includes("*") && row.evidence.length));
   assert.equal(externalManifestSchema.safeParse({ ...manifest, permissions: [] }).success, false);
   assert.equal(externalManifestSchema.safeParse({ ...manifest, changes: [{ ...manifest.changes[0], after: "*" }] }).success, false);
+  const first = manifest.changes[0]!;
+  assert.equal(externalManifestSchema.safeParse({ ...manifest, changes: [first, first] }).success, false);
+  assert.equal(externalManifestSchema.safeParse({ ...manifest, changes: [{ ...first, after: "fixture_name,fixture_name" }] }).success, false);
+  assert.equal(externalManifestSchema.safeParse({ ...manifest, changes: [{ ...first, table: "fixture_other" }] }).success, false);
   assert.throws(() => assertManifest({ ...manifest, target: { ...manifest.target, siteId: "other" } }), /digest/);
   record.inventory!.settings[0]!.value = "changed";
   assert.throws(() => createExternalManifest(record), /stale/);
