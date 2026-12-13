@@ -1,4 +1,13 @@
-import type { Environment, Inventory, Setting } from "../core/types.ts";
+import { z } from "zod";
+import { ENVIRONMENTS } from "../core/types.ts";
+import type { Environment, Inventory } from "../core/types.ts";
+import { inspectWebApiSettings } from "../inventory/settings.ts";
+import type { WildcardSetting } from "../inventory/settings.ts";
+export type { WildcardSetting } from "../inventory/settings.ts";
+import { columnSecuritySchema } from "../core/qualification.ts";
+import { inventorySchema } from "./types.ts";
+import { assessColumnSecurity, securityHash } from "./security.ts";
+import type { ColumnSecurityAssessment } from "./security.ts";
 
 export interface SiteIdentity {
   id: string;
@@ -20,14 +29,36 @@ export type SiteOutcome =
 
 export interface EnvironmentAssessmentInput {
   environment: Environment;
+  orgUrl?: string;
   discovery: SiteDiscovery;
   outcomes: readonly SiteOutcome[];
+  administrativeInventory?: AdministrativeInventory;
 }
 
-export interface WildcardSetting {
-  table: string;
-  setting: Setting;
-  enabled: "enabled" | "disabled" | "unknown";
+export interface AdministrativeInventory {
+  environment: Environment;
+  orgUrl: string;
+  status: "complete" | "incomplete" | "unknown";
+  sites: readonly SiteIdentity[];
+  provenance: {
+    source: string;
+    recordedAt: string;
+    evidenceReferences: readonly string[];
+    independence: "independent" | "declared" | "unknown";
+  };
+}
+
+export interface InventoryReconciliation {
+  status: "matched" | "mismatch" | "unknown";
+  administrativeSiteCount: number;
+  discoveredSiteCount: number;
+  missing: SiteIdentity[];
+  extra: SiteIdentity[];
+  duplicateAdministrativeSites: SiteIdentity[];
+  duplicateDiscoveredSites: SiteIdentity[];
+  excluded: SiteIdentity[];
+  hostnameDifferences: SiteIdentity[];
+  reasons: string[];
 }
 
 export interface SiteAssessment {
@@ -36,6 +67,30 @@ export interface SiteAssessment {
   wildcardStatus: "present" | "absent" | "unknown";
   wildcards: WildcardSetting[];
   reasons: string[];
+  collectionStatus: "collected" | "failed" | "unassessed" | "excluded";
+  columnSecurity: ColumnSecurityAssessment;
+  securityDigest?: string;
+}
+
+export interface EnvironmentCounts {
+  administrativeListed: number;
+  administrativeUnique: number;
+  discoveredListed: number;
+  discoveredUnique: number;
+  denominator: number;
+  collected: number;
+  complete: number;
+  failed: number;
+  unassessed: number;
+  excluded: number;
+  wildcardPresent: number;
+  missing: number;
+  extra: number;
+  duplicateAdministrativeIdentities: number;
+  duplicateDiscoveredIdentities: number;
+  duplicateOutcomeIdentities: number;
+  outcomeRows: number;
+  undiscoveredOutcomeIdentities: number;
 }
 
 export interface EnvironmentAssessment {
@@ -45,29 +100,107 @@ export interface EnvironmentAssessment {
   wildcardStatus: "present" | "absent" | "unknown" | "no-sites";
   sites: SiteAssessment[];
   reasons: string[];
+  reconciliation: InventoryReconciliation;
+  assurance: "supplied-evidence-only";
+  authoritative: false;
+  counts: EnvironmentCounts;
+  duplicateOutcomes: { siteId: string; dataModel: Inventory["dataModel"]; outcomeCount: number }[];
+  undiscoveredOutcomes: { siteId: string; dataModel: Inventory["dataModel"]; outcomeCount: number }[];
 }
 
 const key = (id: string, model: Inventory["dataModel"]): string => JSON.stringify([model, id.trim().toLowerCase()]);
+const siteSchema = z.object({
+  id: z.string(), name: z.string(), dataModel: z.enum(["standard", "enhanced"]), siteUrl: z.string().optional(),
+}).strict();
+const modelSchema = z.enum(["standard", "enhanced"]);
+const administrativeInventorySchema = z.object({
+  environment: z.enum(ENVIRONMENTS), orgUrl: z.string(),
+  status: z.enum(["complete", "incomplete", "unknown"]), sites: z.array(siteSchema),
+  provenance: z.object({
+    source: z.string().trim().min(1), recordedAt: z.string().datetime(),
+    evidenceReferences: z.array(z.string().trim().min(1)).min(1),
+    independence: z.enum(["independent", "declared", "unknown"]),
+  }).strict(),
+}).strict();
 
-function wildcards(inventory: Inventory): WildcardSetting[] {
-  const enabled = new Map<string, string[]>();
-  for (const setting of inventory.settings) {
-    const match = /^webapi\/([^/]+)\/enabled$/i.exec(setting.name);
-    if (!match) continue;
-    const table = match[1]!.toLowerCase();
-    const values = enabled.get(table) ?? [];
-    values.push(setting.value.trim().toLowerCase());
-    enabled.set(table, values);
+export const environmentAssessmentInputSchema = z.object({
+  environment: z.enum(ENVIRONMENTS), orgUrl: z.string().optional(),
+  discovery: z.object({
+    status: z.enum(["complete", "incomplete", "unknown"]), sites: z.array(siteSchema), reason: z.string().optional(),
+  }).strict(),
+  outcomes: z.array(z.discriminatedUnion("status", [
+    z.object({
+      siteId: z.string(), dataModel: modelSchema, status: z.literal("collected"),
+      inventory: z.intersection(inventorySchema, z.object({ columnSecurity: columnSecuritySchema.optional() })),
+    }).strict(),
+    z.object({ siteId: z.string(), dataModel: modelSchema, status: z.literal("failed"), reason: z.string() }).strict(),
+    z.object({ siteId: z.string(), dataModel: modelSchema, status: z.literal("excluded"), reason: z.string() }).strict(),
+  ])),
+  administrativeInventory: administrativeInventorySchema.optional(),
+}).strict().transform(value => value as EnvironmentAssessmentInput);
+
+export function parseEnvironmentAssessmentInput(value: unknown): EnvironmentAssessmentInput {
+  return environmentAssessmentInputSchema.parse(value);
+}
+
+function origin(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+        url.port || url.pathname !== "/") return undefined;
+    return url.origin;
+  } catch { return undefined; }
+}
+
+function identities(sites: readonly SiteIdentity[]): Map<string, SiteIdentity[]> {
+  const grouped = new Map<string, SiteIdentity[]>();
+  for (const site of sites) {
+    const id = key(site.id, site.dataModel);
+    grouped.set(id, [...(grouped.get(id) ?? []), site]);
   }
-  return inventory.settings.flatMap(setting => {
-    const match = /^webapi\/([^/]+)\/fields$/i.exec(setting.name);
-    if (!match || !setting.value.includes("*")) return [];
-    const table = match[1]!;
-    const values = enabled.get(table.toLowerCase());
-    const state = values?.length === 1 && values[0] === "true" ? "enabled" :
-      values?.length === 1 && values[0] === "false" ? "disabled" : "unknown";
-    return [{ table, setting: { ...setting }, enabled: state }];
-  });
+  return grouped;
+}
+
+export function reconcileAdministrativeInventory(input: EnvironmentAssessmentInput): InventoryReconciliation {
+  const admin = input.administrativeInventory;
+  const expected = identities(admin?.sites ?? []);
+  const discovered = identities(input.discovery.sites);
+  const missing = [...expected].filter(([id]) => !discovered.has(id)).map(([, rows]) => rows[0]!);
+  const extra = [...discovered].filter(([id]) => !expected.has(id)).map(([, rows]) => rows[0]!);
+  const duplicates = (groups: Map<string, SiteIdentity[]>): SiteIdentity[] =>
+    [...groups.values()].filter(rows => rows.length > 1).map(rows => rows[0]!);
+  const duplicateAdministrativeSites = duplicates(expected), duplicateDiscoveredSites = duplicates(discovered);
+  const excluded = [...new Map([...expected, ...discovered])].filter(([id]) => input.outcomes.some(row =>
+    key(row.siteId, row.dataModel) === id && row.status === "excluded")).map(([, rows]) => rows[0]!);
+  const hostnameDifferences = [...expected].filter(([id, rows]) => rows[0]!.siteUrl !== undefined &&
+    discovered.has(id) && (!origin(rows[0]!.siteUrl) ||
+      origin(rows[0]!.siteUrl) !== origin(discovered.get(id)![0]!.siteUrl))).map(([, rows]) => rows[0]!);
+  const reasons: string[] = [];
+  if (!admin) reasons.push("An independent administrative inventory was not supplied.");
+  if (admin && (!origin(input.orgUrl) || origin(admin.orgUrl) !== origin(input.orgUrl) ||
+      admin.environment !== input.environment)) reasons.push("Administrative inventory organization or environment scope does not match.");
+  if (admin && (admin.status !== "complete" || admin.provenance.independence !== "independent" ||
+      !admin.provenance.source.trim() || !admin.provenance.evidenceReferences.length ||
+      !z.string().datetime().safeParse(admin.provenance.recordedAt).success)) {
+    reasons.push("Administrative completeness and independently acquired provenance are not established.");
+  }
+  if (!expected.size || !discovered.size) reasons.push("Empty administrative or discovered site sets do not establish completeness.");
+  if ([...(admin?.sites ?? []), ...input.discovery.sites].some(site => !site.id.trim())) {
+    reasons.push("An empty site identity cannot be reconciled.");
+  }
+  if (missing.length) reasons.push("Administrative sites are missing from discovery.");
+  if (extra.length) reasons.push("Discovered sites are extra to the administrative inventory.");
+  if (duplicateAdministrativeSites.length || duplicateDiscoveredSites.length) reasons.push("Duplicate site identities prevent exact reconciliation.");
+  if (excluded.length) reasons.push("Excluded sites remain in the denominator.");
+  if (hostnameDifferences.length) reasons.push("Administrative and discovered website hostnames differ or are missing.");
+  const difference = missing.length + extra.length + duplicateAdministrativeSites.length +
+    duplicateDiscoveredSites.length + excluded.length + hostnameDifferences.length;
+  return {
+    status: difference ? "mismatch" : reasons.length ? "unknown" : "matched",
+    administrativeSiteCount: expected.size, discoveredSiteCount: discovered.size,
+    missing, extra, duplicateAdministrativeSites, duplicateDiscoveredSites, excluded, hostnameDifferences, reasons,
+  };
 }
 
 // Completeness reflects supplied collection outcomes, not independent identity or runtime verification.
@@ -87,7 +220,9 @@ export function assessEnvironment(input: EnvironmentAssessmentInput): Environmen
   const sites: SiteAssessment[] = input.discovery.sites.map(site => {
     const id = key(site.id, site.dataModel);
     const unassessed = (status: "unknown" | "excluded", reason: string): SiteAssessment =>
-      ({ site, status, wildcardStatus: "unknown", wildcards: [], reasons: [reason] });
+      ({ site, status, collectionStatus: status === "excluded" ? "excluded" : "unassessed",
+        columnSecurity: assessColumnSecurity(),
+        wildcardStatus: "unknown", wildcards: [], reasons: [reason] });
     const entries = outcomes.get(id) ?? [];
     if (!site.id.trim()) return unassessed("unknown", "Discovered site ID is empty.");
     if (siteCounts.get(id) !== 1) return unassessed("unknown", "Duplicate discovered site identity.");
@@ -96,21 +231,33 @@ export function assessEnvironment(input: EnvironmentAssessmentInput): Environmen
     const outcome = entries[0]!;
     if (outcome.status === "excluded") return unassessed("excluded", outcome.reason);
     if (outcome.status === "failed") return {
-      site, status: "incomplete", wildcardStatus: "unknown", wildcards: [], reasons: [outcome.reason],
+      site, status: "incomplete", collectionStatus: "failed", columnSecurity: assessColumnSecurity(),
+      wildcardStatus: "unknown", wildcards: [], reasons: [outcome.reason],
     };
     const inventory = outcome.inventory;
-    if (inventory.environment !== input.environment || key(inventory.siteId, inventory.dataModel) !== id) {
-      return unassessed("unknown", "Inventory environment or site identity does not match the supplied outcome.");
+    if (!origin(input.orgUrl) || origin(inventory.orgUrl) !== origin(input.orgUrl) ||
+        inventory.environment !== input.environment || key(inventory.siteId, inventory.dataModel) !== id) {
+      return unassessed("unknown", "Inventory organization, environment or site identity is missing, invalid or does not match the requested scope.");
     }
-    const observed = wildcards(inventory);
-    const complete = inventory.errors.length === 0;
+    if (site.siteUrl !== undefined && (!origin(site.siteUrl) || origin(inventory.siteUrl) !== origin(site.siteUrl))) {
+      return unassessed("unknown", "Inventory website hostname is missing, invalid or does not match the supplied site hostname.");
+    }
+    const inspection = inspectWebApiSettings(inventory.settings);
+    const observed = inspection.wildcards;
+    const inventoryReasons = [...new Set([...inventory.errors, ...inspection.reasons])];
+    const complete = inventoryReasons.length === 0;
     return {
-      site, status: complete ? "complete" : "incomplete",
+      site, status: complete ? "complete" : "incomplete", collectionStatus: "collected",
+      columnSecurity: assessColumnSecurity(inventory.columnSecurity),
+      securityDigest: securityHash(inventory),
       wildcardStatus: observed.length ? "present" : complete ? "absent" : "unknown",
-      wildcards: observed, reasons: [...inventory.errors],
+      wildcards: observed, reasons: inventoryReasons,
     };
   });
   const reasons: string[] = [];
+  const reconciliation = reconcileAdministrativeInventory(input);
+  reasons.push(...reconciliation.reasons);
+  if (!origin(input.orgUrl)) reasons.push("An explicit valid organization HTTPS origin is required to bind the environment scope.");
   if (input.discovery.status !== "complete") reasons.push(input.discovery.reason || "Site discovery was not complete.");
   if ([...outcomes.keys()].some(id => !siteCounts.has(id))) reasons.push("Collection outcomes include an undiscovered site.");
   if (sites.some(site => site.status !== "complete")) reasons.push("Not every discovered site has a complete inventory.");
@@ -118,5 +265,33 @@ export function assessEnvironment(input: EnvironmentAssessmentInput): Environmen
     input.discovery.status === "unknown" && sites.length === 0 ? "unknown" : "incomplete";
   const wildcardStatus = sites.some(site => site.wildcardStatus === "present") ? "present" :
     status !== "complete" ? "unknown" : sites.length === 0 ? "no-sites" : "absent";
-  return { environment: input.environment, discovery: input.discovery, status, wildcardStatus, sites, reasons };
+  const uniqueSites = new Map(sites.map(site => [key(site.site.id, site.site.dataModel), site]));
+  const denominator = new Set([
+    ...uniqueSites.keys(), ...(input.administrativeInventory?.sites ?? []).map(site => key(site.id, site.dataModel)),
+  ]);
+  const describeOutcomes = (entries: SiteOutcome[]) => ({
+    siteId: entries[0]!.siteId, dataModel: entries[0]!.dataModel, outcomeCount: entries.length,
+  });
+  const duplicateOutcomes = [...outcomes.values()].filter(entries => entries.length > 1).map(describeOutcomes);
+  const undiscoveredOutcomes = [...outcomes].filter(([id]) => !siteCounts.has(id)).map(([, entries]) => describeOutcomes(entries));
+  const count = (state: SiteAssessment["collectionStatus"]) =>
+    [...uniqueSites.values()].filter(site => site.collectionStatus === state).length;
+  const counts: EnvironmentCounts = {
+    administrativeListed: input.administrativeInventory?.sites.length ?? 0,
+    administrativeUnique: reconciliation.administrativeSiteCount,
+    discoveredListed: input.discovery.sites.length, discoveredUnique: uniqueSites.size, denominator: denominator.size,
+    collected: count("collected"), complete: [...uniqueSites.values()].filter(site => site.status === "complete").length,
+    failed: count("failed"), excluded: count("excluded"),
+    unassessed: count("unassessed") + denominator.size - uniqueSites.size,
+    wildcardPresent: [...uniqueSites.values()].filter(site => site.wildcardStatus === "present").length,
+    missing: reconciliation.missing.length, extra: reconciliation.extra.length,
+    duplicateAdministrativeIdentities: reconciliation.duplicateAdministrativeSites.length,
+    duplicateDiscoveredIdentities: reconciliation.duplicateDiscoveredSites.length,
+    duplicateOutcomeIdentities: duplicateOutcomes.length, outcomeRows: input.outcomes.length,
+    undiscoveredOutcomeIdentities: undiscoveredOutcomes.length,
+  };
+  return {
+    environment: input.environment, discovery: input.discovery, status, wildcardStatus, sites, reasons,
+    reconciliation, assurance: "supplied-evidence-only", authoritative: false, counts, duplicateOutcomes, undiscoveredOutcomes,
+  };
 }

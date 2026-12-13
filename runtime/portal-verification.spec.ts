@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import type { Browser, BrowserContextOptions } from "@playwright/test";
 import { Runtime } from "../cockpit/runtime.ts";
 import { Store } from "../cockpit/store.ts";
@@ -15,6 +14,8 @@ class FixtureRuntime extends Runtime {
   requests: { method: string; path: string }[] = [];
   empty = false;
   drift = false;
+  denialStatus = 400;
+  denialMessage = "Attribute is not enabled for Web API.";
   protected override async checkSite(siteUrl: string) {
     assert.equal(siteUrl, "https://portal.example.invalid");
   }
@@ -37,7 +38,7 @@ class FixtureRuntime extends Runtime {
       }
       if (request.method() === "POST") { await route.fulfill({ status: 201, json: {} }); return; }
       if (url.searchParams.get("$select") === "fixture_private") {
-        await route.fulfill({ status: 400, json: { error: { message: "Attribute is not enabled for Web API." } } }); return;
+        await route.fulfill({ status: this.denialStatus, json: { error: { message: this.denialMessage } } }); return;
       }
       await route.fulfill({ json: { value: this.empty ? [] : [{
         fixture_name: "Synthetic only", fixture_owner: this.drift ? { wrong: "Synthetic" } : { fixture_label: "Synthetic label" },
@@ -47,7 +48,7 @@ class FixtureRuntime extends Runtime {
   }
 }
 async function setup() {
-  const directory = await mkdtemp(join(tmpdir(), "cockpit-runtime-test-"));
+  const directory = await mkdtemp(join(process.cwd(), ".yellow-runtime-test-"));
   const store = new Store(directory); await store.initialize();
   const runtime = new FixtureRuntime(store);
   const inv = inventory();
@@ -132,4 +133,19 @@ test("a failed journey cannot prove a mutation", async ({ portal: fixture }) => 
   assert.equal(checks.some(check => check.name.includes("[journey:") && check.status === "FAIL"), true, JSON.stringify(checks));
   assert.equal(fixture.runtime.requests.some(request => request.method === "POST" && request.path === "/_api/fixture_orders"), true);
   assert.equal(checks.find(check => check.name.includes("[mutation:"))?.status, "UNVERIFIED");
+});
+
+test("generic errors and expired sessions cannot pass excluded-column policy", async ({ portal: fixture }) => {
+  for (const [status, message] of [
+    [400, "Web API request error."], [403, "Permission denied."],
+    [401, "Session expired; attribute access requires login."],
+    [403, "CSRF token expired; column fixture_private not allowed."],
+    [404, "Attribute fixture_private not found."],
+  ] as const) {
+    fixture.runtime.denialStatus = status; fixture.runtime.denialMessage = message;
+    const checks = await fixture.runtime.verify(fixture.target, fixture.inv, scan(), [fixture.profile], [fixture.journey], true);
+    const excluded = checks.filter(check => check.name.startsWith("Excluded column:"));
+    assert.ok(excluded.length > 0, JSON.stringify(checks));
+    assert.ok(excluded.every(check => check.status === "UNVERIFIED"), JSON.stringify(excluded));
+  }
 });

@@ -1,0 +1,6 @@
+{
+  "purple": {"cards":[{"id":"P01","status":"In progress","nextAction":"Agent Purple is reproducing and fixing organization binding in its isolated copy."}]},
+  "gold": {"cards":[{"id":"G01","status":"In progress","nextAction":"Agent Gold is qualifying source-acquisition classification in its isolated copy."}]},
+  "yellow": {"cards":[{"id":"Y01","status":"In progress","nextAction":"Agent Yellow is fixing the missing-ETag external-reconciliation guard in its isolated copy."}]},
+  "cyan": {"cards":[{"id":"C01","status":"In progress","nextAction":"Agent Cyan is implementing the registered-target environment register in its isolated copy."}]}
+}

@@ -3,8 +3,10 @@ import { z } from "zod";
 import { ReadOnlyDataverseClient } from "../inventory/client.ts";
 import type { TokenSource } from "../inventory/client.ts";
 import { chooseDataModel, parseViewColumns } from "../inventory/index.ts";
+import { inspectWebApiSettings, isWebApiSetting } from "../inventory/settings.ts";
 import type { Inventory, Json, Table } from "../core/types.ts";
 import type { ModelInfo, Target } from "./types.ts";
+import { columnSecurityCollectionOutcome } from "./security.ts";
 
 const entitySchema = z.object({ LogicalName: z.string(), EntitySetName: z.string(), PrimaryIdAttribute: z.string() });
 const logicalName = /^[a-z][a-z0-9_]*$/;
@@ -32,12 +34,18 @@ export function credentialFor(target: Pick<Target, "credential" | "tenantId">): 
   }
   return new AzureCliCredential(target.tenantId ? { tenantId: target.tenantId } : {});
 }
-export async function discoverSites(connection: Pick<Target, "orgUrl" | "credential" | "tenantId">) {
-  const reader = new ReadOnlyDataverseClient(connection.orgUrl, credentialFor(connection));
+export async function discoverSites(
+  connection: Pick<Target, "orgUrl" | "credential" | "tenantId">,
+  credential: TokenSource = credentialFor(connection),
+  fetcher: typeof fetch = fetch,
+) {
+  const reader = new ReadOnlyDataverseClient(connection.orgUrl, credential, fetcher);
   const sites: { id: string; name: string; dataModel: "standard" | "enhanced"; siteUrl?: string }[] = [];
+  let supportedModels = 0;
   for (const [prefix, dataModel] of [["adx", "standard"], ["mspp", "enhanced"]] as const) {
     const metadata = await reader.get(`EntityDefinitions(LogicalName='${prefix}_website')?$select=EntitySetName,PrimaryIdAttribute`);
     if (!metadata) continue;
+    supportedModels++;
     const definition = z.object({ EntitySetName: z.string(), PrimaryIdAttribute: z.string() }).parse(metadata);
     const rows = await reader.list(definition.EntitySetName);
     for (const row of rows) {
@@ -49,6 +57,7 @@ export async function discoverSites(connection: Pick<Target, "orgUrl" | "credent
       });
     }
   }
+  if (!supportedModels) throw new Error("Website discovery is unavailable: neither website model has readable metadata.");
   return { sites };
 }
 export async function collect(target: Target, credential: TokenSource = credentialFor(target), fetcher: typeof fetch = fetch):
@@ -72,8 +81,10 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
   };
   const rows = await reader.list(`${model.settingsSet}?$select=${model.settingsId},${model.nameAttribute},${model.valueAttribute}` +
     `&$filter=_${prefix}_websiteid_value eq ${target.siteId}`);
-  const settings = rows.filter(row => typeof row[model.nameAttribute] === "string" &&
-    /^webapi\/[^/]+\/(fields|enabled|UseFieldsFromView)$/i.test(String(row[model.nameAttribute]))).map(row => {
+  if (rows.some(row => typeof row[model.nameAttribute] !== "string")) {
+    throw new Error("Site-setting name is missing or not text; wildcard discovery cannot be completed.");
+  }
+  const settings = rows.filter(row => isWebApiSetting(String(row[model.nameAttribute]))).map(row => {
     const value = row[model.valueAttribute];
     if (value !== undefined && value !== null && typeof value !== "string") throw new Error("Site-setting value is not text.");
     return {
@@ -85,9 +96,10 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
     environment: target.environment, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId,
     dataModel, collectedAt: new Date().toISOString(), siteVersion: target.siteVersion ?? "",
     siteVersionEvidence: target.siteVersionEvidence ?? "Version not supplied; view-based configuration cannot be approved.",
-    settings, tables: [], roles: [], permissions: [], errors: [],
+    settings, tables: [], roles: [], permissions: [], errors: inspectWebApiSettings(settings).reasons,
   };
-  const tableNames = new Set(settings.map(setting => /^webapi\/([^/]+)\//i.exec(setting.name)?.[1]).filter((name): name is string => !!name));
+  inv.columnSecurity = columnSecurityCollectionOutcome({ outcome: "not-collected", collectedAt: inv.collectedAt });
+  const tableNames = new Set(settings.map(setting => /^webapi\/([^/]+)\//i.exec(setting.name)?.[1]?.toLowerCase()).filter((name): name is string => !!name));
   const definitions = new Map<string, z.infer<typeof entitySchema>>();
   for (const name of tableNames) {
     if (!logicalName.test(name)) { inv.errors.push(`Invalid table logical name in site settings: ${name}`); continue; }
@@ -119,7 +131,7 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
         table.navigation[row.ReferencedEntityNavigationPropertyName] = { table: row.ReferencingEntity };
       }
     }
-    if (settings.some(setting => setting.name === `Webapi/${name}/UseFieldsFromView` && setting.value.toLowerCase() === "true")) {
+    if (settings.some(setting => setting.name.toLowerCase() === `webapi/${name}/usefieldsfromview` && setting.value.trim().toLowerCase() === "true")) {
       const views = await reader.list("savedqueries?$select=savedqueryid,name,layoutxml,statecode" +
         `&$filter=name eq 'Power Pages Web API Columns' and returnedtypecode eq '${name}'`);
       if (views.length === 1) {

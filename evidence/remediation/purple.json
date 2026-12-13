@@ -1,0 +1,56 @@
+{
+  "owner": "purple",
+  "contractVersion": 1,
+  "doneMeaning": "Local submission only; coordinator integration acceptance pending.",
+  "wipLimit": 1,
+  "cards": [
+    { "id": "P01", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"organization binding\" tests\\environment.test.ts", "outcome": "1 passed, 0 failed", "evidence": ["Regression rejects same environment/site in another org and missing/invalid org scope; normalized same HTTPS origin accepted."] },
+    { "id": "P02", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"hostname binding\" tests\\environment.test.ts", "outcome": "1 passed, 0 failed", "evidence": ["Optional supplied site HTTPS origin binds host; missing, different and path-bearing origins produce explicit unknown site identity."] },
+    { "id": "P03", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"administrative|runtime environment\" tests\\environment.test.ts; npm run typecheck", "outcome": "4 passed, 0 failed; typecheck passed", "evidence": ["Pure reconciliation plus strict runtime intake validator preserve missing/extra/duplicate/excluded/empty and hostname differences; provenance/scope downgrade; output never independently attests."] },
+    { "id": "P04", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"denominators\" tests\\environment.test.ts", "outcome": "2 passed, 0 failed", "evidence": ["Administrative/discovered listed vs unique counts, union denominator, collected/complete/failed/unassessed/excluded/wildcard-present counts and duplicate/orphan outcome details; no duplicate inflation."] },
+    { "id": "P05", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"wildcard settings\" tests\\environment.test.ts; npm run typecheck", "outcome": "2 passed, 0 failed; typecheck passed", "evidence": ["Collector retains malformed Web API names; shared inspection preserves disabled/duplicate/malformed wildcard observations and incomplete metadata, reports diagnostics rather than suppressing findings."] },
+    { "id": "P06", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test tests\\column-security.test.ts; npm run typecheck", "outcome": "3 passed, 0 failed; typecheck passed", "evidence": ["Actual collect emits v1 UNKNOWN authorization/control snapshot; per-site assessment distinguishes legacy, reported-empty, denied and unsupported; imported PASS is UNVERIFIED, never independent attestation."] },
+    { "id": "P07", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test --test-name-pattern=\"security digest\" tests\\column-security.test.ts; npm run typecheck", "outcome": "2 passed, 0 failed; typecheck passed", "evidence": ["securityHash normalizes role/permission/control record membership and declared string sets; preserves opaque nested arrays/reason order and duplicate record multiplicity; excludes observation time, includes material column security. Valid per-site assessments include digest; Yellow/coordinator must import into plan."] },
+    { "id": "P08", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test tests\\inventory-reader.test.ts; npm run typecheck", "outcome": "6 passed, 0 failed; typecheck passed", "evidence": ["Injected credential/fetch discovery and actual collection tested entirely in-process: mixed models, pagination, denied later pages, redirects, malformed/repeated/off-origin links, unavailable metadata and unnamed settings all fail closed. No endpoints/ports/helpers/files used."] },
+    { "id": "P09", "status": "Done", "history": ["To do", "In progress", "Done"], "command": "node --test tests\\environment.test.ts tests\\inventory-reader.test.ts tests\\column-security.test.ts; npm run typecheck", "outcome": "23 passed, 0 failed; typecheck passed. Documentation manually checked against implemented exports; no documentation test runner exists.", "evidence": ["docs\\inventory-runbook.md includes strict JSON intake, scope/host identity rules, independent administrative acquisition vs attestation, union denominators, explicit column-control states, digest semantics, coordinator register mapping, and remaining authorized pilot requirements."] },
+    { "id": "P10", "status": "To do", "nextAction": "Authorized administrator must reconcile actual organization, environment classification and website hostname bindings in a pilot. No live access authorized in this lane." },
+    { "id": "P11", "status": "To do", "nextAction": "Authorized administrator must independently reconcile paginated standard/enhanced mixed-site discovery, including inaccessible sites, against an administrative inventory." },
+    { "id": "P12", "status": "To do", "nextAction": "Establish documented applicable authorization model and supported column/profile/role mappings, then independently reconcile actual controls with authorized read-only collection. No speculative queries." }
+  ],
+  "validation": {
+    "workingDirectory": "<isolated purple worker checkout>",
+    "commands": [
+      { "command": "node --test tests\\environment.test.ts tests\\inventory-reader.test.ts tests\\column-security.test.ts", "outcome": "23 passed; 0 failed; 0 skipped" },
+      { "command": "npm run typecheck", "outcome": "Passed (tsc --noEmit)" },
+      { "command": "node --test --test-name-pattern=\"Dataverse reader|enhanced model\" tests\\inventory-scanner.test.ts", "outcome": "4 existing regressions passed; 0 failed" },
+      { "command": "$report = Get-Content evidence\\remediation\\purple.json -Raw | ConvertFrom-Json; $report.cards | Group-Object status | Select-Object Name,Count", "outcome": "Persisted valid JSON: Done=9, To do=3, In progress=0; all changedPaths verified present." }
+    ],
+    "transport": "Injected mock fetch and synthetic token sources only; no real endpoints, ports, credential acquisition, helpers or test filesystem state.",
+    "liveQualification": "Not performed. P10-P12 remain To do.",
+    "integrationAcceptance": "Pending coordinator."
+  },
+  "changedPaths": [
+    "cockpit\\environment.ts",
+    "cockpit\\collect.ts",
+    "cockpit\\security.ts",
+    "inventory\\settings.ts",
+    "tests\\environment.test.ts",
+    "tests\\inventory-reader.test.ts",
+    "tests\\column-security.test.ts",
+    "docs\\inventory-runbook.md",
+    "evidence\\remediation\\purple.json"
+  ],
+  "sharedContractRequests": [
+    "Coordinator: wire persisted validated intake into parseEnvironmentAssessmentInput(value: unknown): EnvironmentAssessmentInput, assessEnvironment(input: EnvironmentAssessmentInput): EnvironmentAssessment and/or reconcileAdministrativeInventory(input: EnvironmentAssessmentInput): InventoryReconciliation.",
+    "Coordinator: persisted administrative register maps capturedAt to provenance.recordedAt, evidenceReference to evidenceReferences:[value], source to provenance.source; retain register id/artifact reference. UNVERIFIED must not automatically become independent acquisition or attestation.",
+    "Yellow/coordinator: replace cockpit/plan.ts local securityHash with import/re-export of securityHash(inv: Inventory): string from cockpit/security.ts. Per-site environment assessments already use it.",
+    "Yellow: preserve optional contract-v1 columnSecurity in cockpit/types.ts inventorySchema serialization; existing shared core types/schema are sufficient and unchanged.",
+    "Exact column export: assessColumnSecurity(snapshot?: ColumnSecuritySnapshot): ColumnSecurityAssessment; imported PASS is always UNVERIFIED and independentlyAttested is always false."
+  ],
+  "remainingRisks": [
+    "Organization/environment/host bindings and administrative independence are supplied evidence, never actual authoritative tenant attestation.",
+    "Administrative register API persistence and plan digest wiring require coordinator integration acceptance.",
+    "Unknown column-control collection remains explicit; no effective role/profile mapping or real platform qualification is claimed.",
+    "Environment status complete denotes supplied collection completeness only; it is separate from column-control coverage and all live qualification."
+  ]
+}

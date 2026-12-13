@@ -23,7 +23,11 @@ The cockpit runs on loopback only. No Azure hosting or infrastructure provisioni
 
 No live model or acquisition path has been qualified. Incomplete discovery, metadata, source or authorization evidence must not be interpreted as clean. ETags do not establish a supported write contract.
 
-Start in nonproduction. A selected site's results do not prove environment-wide coverage; use the [qualification checklist](#nonproduction-qualification-checklist) before relying on live results.
+**Production remains NO-GO; no score is raised by local remediation.** Consult the [capability/support matrix](./docs/support-matrix.md) for the separate data-model, site/acquisition, authorization-preview and version boundaries. The cockpit's registered-target register is not independent environment discovery; it requests all stored mission summaries, but only selected mission details expose detailed evidence, and deleted or unregistered scope remains unknown.
+
+For role separation, least-privilege intake, manual external handoff, explicit-config recovery and [private-state retention/session cleanup](./docs/operator-runbook.md#private-state-retention-and-session-expiry), follow the [operator runbook](./docs/operator-runbook.md). It does not grant tenant permissions or authorize deployment.
+
+The [independent pilot checklist](./docs/pilot-checklist.md) is an unexecuted protocol for clean-machine operators, mixed-site denominators, actual release/role/column/behavior evidence and measured manual touches. Independent installation, owner license decision, real pilot metrics and independent re-score remain open gates. See [security reporting](./SECURITY.md) before sharing sensitive information; no license grant is currently specified.
 
 ## Getting started
 
@@ -182,6 +186,6 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 - **Source/setting changed after approval:** recollect; do not transfer approvals/reviews to changed inputs.
 - **Port occupied:** choose another port; never terminate an unrelated process.
 
-## Contributing
+## Contributing and project status
 
-See the [contributor guide](./CONTRIBUTING.md) for development, design, testing, and project layout.
+See the [contributor guide](./CONTRIBUTING.md) for development, design, tests and the remediation work board. The [local evidence API guide](./docs/local-evidence-api.md) documents administrative comparison, external handoff and source/observation validation; these do not establish live qualification.

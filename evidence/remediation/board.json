@@ -1,0 +1,631 @@
+{
+  "contractVersion": 1,
+  "columns": [
+    "To do",
+    "In progress",
+    "Done"
+  ],
+  "wipLimitPerOwner": 1,
+  "cards": [
+    {
+      "id": "P01",
+      "owner": "purple",
+      "title": "Reject cross-organization inventory outcomes",
+      "acceptance": "Wrong organization cannot produce complete or wildcard-absent assessment.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Regression rejects same environment/site in another org and missing/invalid org scope; normalized same HTTPS origin accepted."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P02",
+      "owner": "purple",
+      "title": "Check supplied website hostname identity",
+      "acceptance": "Mismatched or missing required hostname produces explicit unknown identity, not clean scope.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Optional supplied site HTTPS origin binds host; missing, different and path-bearing origins produce explicit unknown site identity."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P03",
+      "owner": "purple",
+      "title": "Reconcile an independent administrative site list",
+      "acceptance": "Missing, extra, duplicate, excluded and empty site sets retain differences and prevent authoritative completeness.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Pure reconciliation plus strict runtime intake validator preserve missing/extra/duplicate/excluded/empty and hostname differences; provenance/scope downgrade; output never independently attests."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P04",
+      "owner": "purple",
+      "title": "Publish truthful environment denominators",
+      "acceptance": "Counts distinguish collected, failed, unassessed, excluded and wildcard-present sites; duplicate outcomes cannot inflate completion.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Administrative/discovered listed vs unique counts, union denominator, collected/complete/failed/unassessed/excluded/wildcard-present counts and duplicate/orphan outcome details; no duplicate inflation."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P05",
+      "owner": "purple",
+      "title": "Account for disabled and malformed wildcard settings",
+      "acceptance": "Fixtures cover disabled tables, duplicate/malformed names and incomplete metadata without hiding observed wildcards.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Collector retains malformed Web API names; shared inspection preserves disabled/duplicate/malformed wildcard observations and incomplete metadata, reports diagnostics rather than suppressing findings."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P06",
+      "owner": "purple",
+      "title": "Represent column-control collection explicitly",
+      "acceptance": "Missing legacy snapshots stay unknown; known-empty, denied and unsupported controls are distinguishable.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Actual collect emits v1 UNKNOWN authorization/control snapshot; per-site assessment distinguishes legacy, reported-empty, denied and unsupported; imported PASS is UNVERIFIED, never independent attestation."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P07",
+      "owner": "purple",
+      "title": "Make snapshot digests deterministic without erasing order",
+      "acceptance": "Declared set reordering is stable; meaningful ordered arrays and material security changes alter digests.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "securityHash normalizes role/permission/control record membership and declared string sets; preserves opaque nested arrays/reason order and duplicate record multiplicity; excludes observation time, includes material column security. Valid per-site assessments include digest; Yellow/coordinator must import into plan."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P08",
+      "owner": "purple",
+      "title": "Exercise paginated, denied and partial discovery locally",
+      "acceptance": "Mock transport proves pagination and access failures cannot become no findings; no real endpoints.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "Injected credential/fetch discovery and actual collection tested entirely in-process: mixed models, pagination, denied later pages, redirects, malformed/repeated/off-origin links, unavailable metadata and unnamed settings all fail closed. No endpoints/ports/helpers/files used."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P09",
+      "owner": "purple",
+      "title": "Document identity and administrative reconciliation intake",
+      "acceptance": "Operator can supply evidence with provenance and see that declarations are not independent attestation.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs\\inventory-runbook.md includes strict JSON intake, scope/host identity rules, independent administrative acquisition vs attestation, union denominators, explicit column-control states, digest semantics, coordinator register mapping, and remaining authorized pilot requirements."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "P10",
+      "owner": "purple",
+      "title": "Qualify authoritative tenant/environment and hostname bindings",
+      "acceptance": "Authorized administrator reconciles actual org/environment/site identities and production classification in a pilot.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized administrator must reconcile actual organization, environment classification and website hostname bindings in a pilot. No live access authorized in this lane."
+    },
+    {
+      "id": "P11",
+      "owner": "purple",
+      "title": "Qualify complete site and wildcard discovery for each claimed model",
+      "acceptance": "Independent admin inventory exactly reconciles paginated standard/enhanced mixed-site results, including inaccessible sites.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized administrator must independently reconcile paginated standard/enhanced mixed-site discovery, including inaccessible sites, against an administrative inventory."
+    },
+    {
+      "id": "P12",
+      "owner": "purple",
+      "title": "Qualify applicable column-control collection and effective mappings",
+      "acceptance": "Actual Power Pages column profiles or enhanced-authorization column security and role mappings reconcile independently.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Establish documented applicable authorization model and supported column/profile/role mappings, then independently reconcile actual controls with authorized read-only collection. No speculative queries."
+    },
+    {
+      "id": "G01",
+      "owner": "gold",
+      "title": "Describe acquisition paths by site type",
+      "acceptance": "Traditional export, SPA original project, compiled-only and unknown inputs are classified without automatic downloads.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/source-provenance.test.ts G01"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G02",
+      "owner": "gold",
+      "title": "Record source-manifest omissions and unsupported files",
+      "acceptance": "Manifest exposes excluded/unsupported inputs and changed omissions invalidate freshness rather than silently passing.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/source-provenance.test.ts G02",
+        "tests/cockpit.test.ts source acquisition and collection cases"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G03",
+      "owner": "gold",
+      "title": "Validate source-to-release linkage intake",
+      "acceptance": "Wrong source hash/org/site/release input is rejected or mismatched; local linkage never becomes platform attestation.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/source-provenance.test.ts G03"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G04",
+      "owner": "gold",
+      "title": "Add a labeled supported-transport scanner corpus",
+      "acceptance": "Expected calls and columns asserted for common fetch/ajax/safeAjax/SDK and supported wrappers.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/scanner-corpus.test.ts G04"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G05",
+      "owner": "gold",
+      "title": "Add a labeled payload and response scanner corpus",
+      "acceptance": "Expected payload/response/lookup/relationship evidence asserted; unsupported consumers remain unresolved.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/scanner-corpus.test.ts G05"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G06",
+      "owner": "gold",
+      "title": "Add a labeled OData and dynamic-case corpus",
+      "acceptance": "Select/filter/orderby/expand cases find correct columns; unsupported dynamic constructs remain explicit.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/scanner-corpus.test.ts G06"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G07",
+      "owner": "gold",
+      "title": "Prove unsupported source cannot look fully analyzed",
+      "acceptance": "Framework, external, generated and parse-failure examples expose gaps and cannot earn resolved status by omission.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/scanner-corpus.test.ts G07"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G08",
+      "owner": "gold",
+      "title": "Bind supplemental observations to reviewed source",
+      "acceptance": "Sanitized observations validate shape and source/behavior binding; unvisited branches are explicitly unproven.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "tests/source-provenance.test.ts G08"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G09",
+      "owner": "gold",
+      "title": "Publish supported source and provenance evidence matrix",
+      "acceptance": "Each claimed shape links to corpus and limitations; no framework or acquisition support exceeds actual tests.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs/source-support.md",
+        "tests/source-provenance.test.ts G01/G02/G03/G08",
+        "tests/scanner-corpus.test.ts G04-G07"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "G10",
+      "owner": "gold",
+      "title": "Qualify traditional-site acquisition against deployed source",
+      "acceptance": "Authorized pilot links acquired source and configuration to actual target release with independent evidence.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized operator must acquire traditional export and independent target configuration/release evidence; no live access attempted."
+    },
+    {
+      "id": "G11",
+      "owner": "gold",
+      "title": "Qualify SPA source/build/artifact/release linkage",
+      "acceptance": "Authorized pilot links original project, build, deployed assets, managed solution and deployment run where applicable.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized operator must link original SPA project, build, deployed asset digests, solution and deployment run independently; no live access attempted."
+    },
+    {
+      "id": "G12",
+      "owner": "gold",
+      "title": "Review every real unsupported or no-caller case",
+      "acceptance": "Release-scoped human review resolves mappings or retirement with evidence; unresolved cases remain unverified.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Release owner must review every actual unsupported/no-caller case and supply mappings or retirement evidence; local examples do not qualify real cases."
+    },
+    {
+      "id": "Y01",
+      "owner": "yellow",
+      "title": "Allow read-only external reconciliation without ETags",
+      "acceptance": "No-ETag live plan can reconcile externally while every direct live write remains disabled.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test --test-name-pattern='no-ETag|writer is disabled' tests\\cockpit.test.ts: 2/2 pass; mock reconciliation without ETag, both direct writer paths disabled; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y02",
+      "owner": "yellow",
+      "title": "Preserve release/security warnings through cache retries",
+      "acceptance": "Retry/reload/export cannot lose required unverified checks and cannot upgrade live completion.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test tests\\verification.test.ts: initial cache helper test 1/1 PASS; three cache retries retain mandatory UNVERIFIED warning and mutation attribution",
+        "Final owned Node suite 29/29 PASS includes 'engine cache retry retains unverified release/security coverage through reload and export': real engine retry loop exercised via mock Runtime and injected no-wait retry clock; exactly two probes, one mandatory warning, complete=false; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y03",
+      "owner": "yellow",
+      "title": "Include column controls and provenance in plan bindings",
+      "acceptance": "Material security/release/source changes alter plan bindings; legacy absence never implies qualification.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test --test-name-pattern='plan bindings' tests\\cockpit.test.ts: 1/1 PASS; 'plan bindings preserve optional qualification, normalize sets, and retain ordered views'",
+        "Final owned suite 29/29 PASS also covers strict optional Gold source manifest round-trip and material fingerprint binding; optional qualification schemas round-trip, security/release changes invalidate, set reorder stable and view order significant; npm run typecheck PASS; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y04",
+      "owner": "yellow",
+      "title": "Generate a narrow external change manifest",
+      "acceptance": "Versioned settings-only handoff contains exact target, values, evidence and artifact digest; no broad upload or permissions edits.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test tests\\delivery.test.ts: 1/1 pass; strict settings-only manifest exact target/value/evidence and digest; broad properties/wildcard after/tamper/stale plan rejected; typecheck pass; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y05",
+      "owner": "yellow",
+      "title": "Bind external approval to target, artifact and expiry",
+      "acceptance": "Wrong target/plan/artifact, stale or revoked approval and missing production confirmation fail locally.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test tests\\delivery.test.ts: initial 2/2 PASS; 'approval is short-lived exact-target plan artifact scoped and revocable' rejects wrong target/plan/artifact, expired/overlong/revoked approval and missing production HANDOFF confirmation",
+        "Final owned suite 29/29 PASS includes actual engine draft/approve/revoke/prepare persistence; typecheck PASS; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y06",
+      "owner": "yellow",
+      "title": "Check the relevant snapshot before handoff",
+      "acceptance": "Sibling setting/view/security/provenance drift rejects the handoff; residual manual race and non-atomicity are explicit.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test --test-name-pattern='handoff' tests\\delivery.test.ts tests\\cockpit.test.ts: 2/2 pass; fresh sibling drift rejects; views/security/provenance drift rejects; persisted approval and read-only preflight; typecheck pass; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y07",
+      "owner": "yellow",
+      "title": "Represent partial and unknown external outcomes truthfully",
+      "acceptance": "Declared, corroborated, partial/conflict/unknown outcomes persist and never auto-retry or claim automated application.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test --test-name-pattern='external|handoff' tests\\cockpit.test.ts tests\\delivery.test.ts: 6/6 pass; actual engine declaration/persistence/restart/read-only partial reconciliation; unknown on interrupted recovery, idempotent exact duplicate, replacement rejected, zero writes; typecheck pass; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y08",
+      "owner": "yellow",
+      "title": "Separate verification dimensions and preserve legacy meaning",
+      "acceptance": "Read-back, provenance, security, runtime and sign-off do not collapse into full verified; legacy records downgrade conservatively.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test tests\\verification.test.ts: initial 2/2 PASS; 'configuration PASS cannot collapse unknown legacy security release runtime or sign-off dimensions'",
+        "node --test --test-name-pattern='synthetic missions|no-ETag' tests\\cockpit.test.ts: 2/2 PASS; legacy missing dimensions downgrade, imported PASS/LINKED never attest platform and live complete=false; typecheck PASS; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y09",
+      "owner": "yellow",
+      "title": "Make runtime caller attribution and deny results conservative",
+      "acceptance": "One shared-route POST cannot prove two callers; generic errors/expired sessions are not column-policy passes.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "typecheck pass; verification Node tests 3/3; fresh npm run build pass after browser-safe schema split; targeted portal-verification.spec.ts 4/4 pass using in-memory route transport, including two shared-route callers and generic/expired denials; initial build exposed and fixed Node import in browser schema path; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y10",
+      "owner": "yellow",
+      "title": "Export versioned redacted evidence and invalidate drifted claims",
+      "acceptance": "Report includes missing dimensions and integrity semantics; fresh material drift cannot reuse affected evidence.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "node --test --test-name-pattern='fresh metadata|v1 export|synthetic missions' tests\\cockpit.test.ts: 3/3 PASS after correcting URL/path redaction and nested attribute handling",
+        "'fresh metadata drift invalidates prior runtime claims even when approved values still match' proves registered-target and fresh metadata drift invalidate old probes despite matched setting values",
+        "'v1 export redacts secrets local paths unrelated values and declares integrity scope' covers nested credentials, unrelated setting values, URL/query credentials, paths, source roots, original object preservation and existing CLI v1 integrity verification",
+        "Final npm run typecheck PASS; node --test tests\\cockpit.test.ts tests\\delivery.test.ts tests\\verification.test.ts 29/29 PASS; fresh npm run build PASS; targeted mocked browser suite 4/4 PASS; coordinator acceptance pending"
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "Y11",
+      "owner": "yellow",
+      "title": "Qualify supported standard-site external delivery and recovery",
+      "acceptance": "Authorized pilot applies only approved changes and rehearses conflict/partial/recovery without wildcard rollback.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized isolated nonproduction standard-site pilot must apply exact reviewed settings and rehearse conflict, partial and explicit-config recovery without wildcard rollback."
+    },
+    {
+      "id": "Y12",
+      "owner": "yellow",
+      "title": "Qualify enhanced/SPA approved promotion and effective layers",
+      "acceptance": "Authorized pilot verifies approved managed artifact, dependencies, target layers and exact effective read-back.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized enhanced/SPA pilot must independently verify approved managed artifact, dependencies, effective layers and exact read-back."
+    },
+    {
+      "id": "Y13",
+      "owner": "yellow",
+      "title": "Execute real role/record/column/behavior coverage",
+      "acceptance": "Authorized isolated nonproduction CRUD, allow/deny and feature journeys satisfy a release-bound matrix with identity corroboration.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized isolated nonproduction pilot must corroborate identities and execute release-bound role/record/column/behavior CRUD allow/deny matrix."
+    },
+    {
+      "id": "Y14",
+      "owner": "yellow",
+      "title": "Perform authorized production read-only validation",
+      "acceptance": "Actual approved production release is reconciled read-only; nonproduction mutations are linked but never called production execution.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized production operator must reconcile actual approved release read-only and link separately approved nonproduction mutation evidence."
+    },
+    {
+      "id": "C01",
+      "owner": "cyan",
+      "title": "Show a registered-target environment register",
+      "acceptance": "UI shows declared target denominators and missing/failed/unsupported/unverified scope without claiming admin discovery.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "cockpit/ui/App.tsx: registered-only denominator from state.targets, latest live summary per registered target, explicit missing/failed/unsupported-known/detail-unknown/independent-unverified counts; /state?history=all requested; only selected latest details inspected; synthetic excluded.",
+        "npm run typecheck PASS; npm run build PASS; npm run runtime -- cockpit.spec.ts --grep registered-only PASS (1/1). Local dynamic-port fixture only; optional v1 unsupported snapshot supplied by mocked detail response because snapshot backend schema drops it.",
+        "Initial validation caught nonexistent Scan.complete and a fixture validity issue; fixed. First Playwright Windows path selector found no tests; basename selector used successfully."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C02",
+      "owner": "cyan",
+      "title": "Separate configuration, release, security and runtime outcomes in UI",
+      "acceptance": "Live CONFIG_VERIFIED is scoped and all absent evidence remains visibly unverified.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "cockpit/ui/App.tsx: five visible dimensions separate scoped configuration read-back, source/release intake, role/table comparison plus column-control collection, runtime denominator, and independent sign-off. Missing legacy evidence stays unknown; LINKED intake and collected PASS never confer independent coverage; synthetic panel says simulation.",
+        "npm run typecheck PASS; fresh npm run build PASS; npm run runtime -- cockpit.spec.ts --grep \"legacy live CONFIG_VERIFIED\" PASS (1/1). Tests exercise legacy downgrade and mock v1 LINKED/PASS intake without upgrade. Initial expected runtime denominator corrected to include existing conservative legacy UNVERIFIED check."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C03",
+      "owner": "cyan",
+      "title": "Explain manual-only handoff and recovery at point of use",
+      "acceptance": "Operator sees what external declaration proves and next steps for partial/unknown results; no live-approval implication.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "cockpit/ui/App.tsx: live Change plans contains always-visible manual handoff/recovery guidance, independent reviewer/deployer separation, exact target/hash/values, drift recollection, non-atomic residual race, no broad upload, and explicit partial/conflict/unknown stop with no automatic retry or wildcard rollback. Declaration explains statement-only semantics.",
+        "npm run typecheck PASS; fresh npm run build PASS; npm run runtime -- cockpit.spec.ts --grep \"live plans expose\" PASS (1/1). Browser verifies manual guidance and existing external-verify planHash/confirmed request; POST intercepted locally, no live application."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C04",
+      "owner": "cyan",
+      "title": "Publish a model/site/auth/version support matrix",
+      "acceptance": "Documented current capability distinguishes local tests, unsupported and unqualified live paths, including preview authorization.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs/support-matrix.md adds independent data-model/site-acquisition/authorization axes, explicitly separates enhanced authorization preview from enhanced data model, distinguishes traditional/original SPA/compiled-only scope, documents engine and view-version boundaries, local evidence entry points versus live unknown, registered-only/selected-detail limits and production NO-GO.",
+        "README.md links matrix and registered-scope limits while preserving existing user content. Documentation reviewed against package engines, audit rules, optional core v1 schemas and current local runtime fixtures; no tenant/version certification claimed. Node v22.24.0, npm 10.9.9 observed locally. Documentation-only; no additional runtime validation needed."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C05",
+      "owner": "cyan",
+      "title": "Publish operator permissions and role-separated runbooks",
+      "acceptance": "Named operator/reviewer/deployer roles and steps cover source intake through external delivery and sign-off.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs/operator-runbook.md: actor/least-privilege matrix without invented exact tenant grants; separate administrator, collection operator/source custodian, reviewer, deployer/approver, runtime business verifier and sign-off authority. Steps cover source intake, independent denominator, optional declared admin-intake semantics, caller review, manual model-specific delivery, scoped read-back and independent sign-off.",
+        "README.md and CONTRIBUTING.md link guidance without reverting existing setup/disclaimer content. Documentation reviewed against existing UI actions, target credential/source inputs and external-verify declaration; no tenant login/change, grant, contact or live acceptance claimed.",
+        "Reopened after coordinator update, then documented authenticated immutable /api/environment-assessments comparison with authoritative:false and historical GET; local provenance-check/observation-check expected/candidate syntax, imported LINKED-to-DECLARED downgrade and nonzero mismatch semantics. Reviewed against coordinator-supplied integration contract; those new backend/CLI commands were not executed in Cyan's older isolated snapshot."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C06",
+      "owner": "cyan",
+      "title": "Publish privacy, retention and recovery procedures",
+      "acceptance": "Private state, evidence sanitization, safe deletion, session expiry and approved explicit-config recovery are explained.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs/operator-runbook.md: actual default/custom state locations, stored source/mission/session/CLI/recovery-key sensitivity, no application encryption/automatic retention/expiry guarantee, least retention and sanitized-copy digest rules, explicit session-expiry handling, safe stop-and-delete only owned state, external credential-cache caveats and locked-tab reopen recovery.",
+        "Manual explicit-config forward recovery forbids wildcard rollback and automated retry. README/CONTRIBUTING link lifecycle guidance; narrow public evidence/remediation JSON exception is distinguished from private tenant evidence. Documentation reviewed against Store, server key/CLI handling and runtime storage paths; no credentials or private tenant evidence recorded."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C07",
+      "owner": "cyan",
+      "title": "Add repeatable clean-checkout release validation CI",
+      "acceptance": "CI runs typecheck, Node suite, fresh build and isolated Chromium using pinned install and records results.",
+      "kind": "local",
+      "status": "To do",
+      "evidence": [
+        ".github/workflows/local-validation.yml configures fresh Windows checkout with Node 24 stable (supported engine), npm ci, typecheck, Node suite, fresh dist build, Chromium install and full isolated Playwright run, logs/JUnit/HTML/failure artifacts with 14-day retention. Read-only contents permission; checkout credentials not persisted; no tenant secrets.",
+        "Local Node/YAML structural check PASS: unique-key parsing, contents:read, Windows runner, Node24, complete command sequence and always-upload artifact step. CONTRIBUTING explains exact-revision run inspection and limits. External CI and dependency/browser installation were NOT executed locally."
+      ],
+      "nextAction": "Configuration and local structure checks exist, but Done requires an actual exact-revision CI run with clean installation, Node/browser validation, and retained artifacts. No remote CI run is authorized or claimed in this local session."
+    },
+    {
+      "id": "C08",
+      "owner": "cyan",
+      "title": "Test keyboard and responsive critical workflows",
+      "acceptance": "Isolated browser tests cover new register/status/manual flow without horizontal overflow or hidden controls.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "runtime/cockpit.spec.ts adds keyboard Tab/Enter/Space traversal through register inspection, conservative dimensions, manual-plan guidance, external note/confirmation and mocked declaration submit at 1280px and 320px. Checks focus reachability, submit viewport/footer separation, no document horizontal overflow, no live approval button and only expected intercepted external-verify POSTs.",
+        "Test state now uses a unique project-local .cyan-cockpit-ui-* directory and dynamic port 0; afterAll closes owned server and removes state. cockpit/ui/style.css adds responsive denominator list spacing without branding redesign.",
+        "npm run typecheck PASS; fresh npm run build PASS; npm run runtime -- cockpit.spec.ts PASS 9/9 including existing synthetic, source review, theme, footer, lock/reopen and new status/register/keyboard tests. Rollup emitted existing dependency annotation warnings only. No live endpoint, independent operator or real pilot evidence."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C09",
+      "owner": "cyan",
+      "title": "Publish independent pilot and evidence checklist",
+      "acceptance": "Pilot scripts specify denominator reconciliation, release binding, delivery/read-back, role/column journeys and missing-evidence dispositions.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "docs/pilot-checklist.md is explicitly an unexecuted protocol: independent clean-Windows clone/ZIP script; unique administrative denominator reconciliation and missing/extra/duplicate/excluded/inaccessible states; traditional/SPA source-build-artifact-release chain; approved manual delivery/read-back/partial recovery; role/record/column/behavior allow-deny matrix; production read-only; blank actual-touch/time/approval/intervention measurement table; owner license decision and independent exact-release re-score gates.",
+        "README/CONTRIBUTING link the checklist. Documentation review confirms every example metric is Unmeasured/Not run and no actual operator/pilot result or score increase is asserted. C11-C14 remain To do with explicit next actions."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C10",
+      "owner": "cyan",
+      "title": "Publish maintenance and private security-reporting guidance",
+      "acceptance": "Support limitations, responsible reporting route without invented contacts and reproducible release evidence are documented.",
+      "kind": "local",
+      "status": "Done",
+      "evidence": [
+        "SECURITY.md documents conditional GitHub private reporting only when enabled; otherwise owner must configure/publish an approved private route before details are shared. No invented contact, license grant, SLA or platform support. Maintenance requires exact revision/lock/build evidence and actual CI results; owner/legal license decision stays open.",
+        "Existing README.md, CONTRIBUTING.md and docs/index.html preserve user content and link matrix/runbook/pilot/security guidance. Microsite retains existing branding, disclaimer and no-license statement; new guidance is tested at 320px/light and 1280px/dark, including keyboard skip behavior and no document overflow.",
+        "Final npm run typecheck PASS; fresh npm run build PASS; npm run runtime -- cockpit.spec.ts microsite.spec.ts PASS 10/10 (19.5s), local dynamic-port/mock/file-only evidence. An earlier typecheck caught an optional tuple destructuring type in the new link test; fixed with readonly tuple inference. Workflow local YAML/structure check PASS; external CI not run."
+      ],
+      "nextAction": ""
+    },
+    {
+      "id": "C11",
+      "owner": "cyan",
+      "title": "Validate business-user clone and ZIP installation on clean Windows",
+      "acceptance": "Independent first-time operator completes prerequisites, launch/reopen, synthetic export and recovery without maintainer intervention.",
+      "kind": "external",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Coordinator recruits an independent first-time Windows operator on a clean machine to test clone and ZIP prerequisites, launch/reopen, synthetic export and recovery without maintainer assistance."
+    },
+    {
+      "id": "C12",
+      "owner": "cyan",
+      "title": "Obtain the repository owner's license decision",
+      "acceptance": "Owner/legal approves use and distribution terms; approved license and notices are published without an agent inventing rights.",
+      "kind": "external",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Repository OWNER/legal decides and publishes approved license and notices; no license grant is inferred or invented."
+    },
+    {
+      "id": "C13",
+      "owner": "cyan",
+      "title": "Measure pilot manual touches and independent usability",
+      "acceptance": "Independent operator completes a mixed-site pilot; timed touches and critical approvals are recorded with no bypasses.",
+      "kind": "live",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Authorized independent pilot operator records actual timed manual touches, critical approvals and mixed-site usability outcomes; mocks cannot satisfy this card."
+    },
+    {
+      "id": "C14",
+      "owner": "cyan",
+      "title": "Independently re-score the exact qualified release",
+      "acceptance": "Independent reviewer reviews evidence for every category and hard gate; 95+ never awarded from mock evidence or documentation alone.",
+      "kind": "external",
+      "status": "To do",
+      "evidence": [],
+      "nextAction": "Independent reviewer re-scores the exact qualified release against every category and hard gate after missing live evidence and owner decisions are resolved; keep production NO-GO and score unchanged."
+    }
+  ]
+}

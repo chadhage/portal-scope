@@ -1160,6 +1160,19 @@ export function scanText(file: string, source: string, tables: Table[]): CallSit
       columns: {}, uses: [], responsePaths: [], reasons: [], apiEvidence: "ambiguous",
     };
   };
+  const gap = (offset: number, reason: string): void => {
+    const call = makeCall(offset);
+    delete call.apiEvidence;
+    call.reasons.push(reason);
+    calls.push({ offset, call });
+  };
+  if (/\.(?:jsx|tsx|vue|svelte|astro|mdx)$/i.test(file)) {
+    gap(0, "Framework source semantics are not analyzed; review component, template and generated behavior.");
+  }
+  if (/(?:^|[\\/])[^\\/]*(?:\.min|\.bundle)\.[cm]?js$/i.test(file) ||
+      /^\s*(?:\/[/*]|<!--)\s*(?:@generated\b|auto[- ]generated\b|generated file\b)/i.test(source)) {
+    gap(0, "Generated or bundled source is not proof of original project coverage; review source/build linkage.");
+  }
   parseScripts(extracted.regions, file, (region, sourceFile, syntax) => {
     const scanner = new ScriptScanner(region, sourceFile, covered);
     if (syntax || region.problem) {
@@ -1169,6 +1182,11 @@ export function scanText(file: string, source: string, tables: Table[]): CallSit
       calls.push({ offset: region.start, call });
     }
     scanner.walk(scanner.sourceFile, node => {
+      if ((ts.isImportDeclaration(node) && node.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword) ||
+          (ts.isExportDeclaration(node) && node.moduleSpecifier && !node.isTypeOnly)) {
+        gap(region.start + node.getStart(scanner.sourceFile),
+          "Module dependency is not linked to analyzed behavior; review imported or re-exported code.");
+      }
       if (ts.isNewExpression(node) && memberPath(node.expression)?.join(".") === "XMLHttpRequest") {
         const offset = region.start + node.getStart(scanner.sourceFile);
         const call = makeCall(offset);
@@ -1179,6 +1197,9 @@ export function scanText(file: string, source: string, tables: Table[]): CallSit
       if (!ts.isCallExpression(node)) return;
       const kind = apiKind(node);
       const offset = region.start + node.getStart(scanner.sourceFile);
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword || memberPath(node.expression)?.join(".") === "require") {
+        gap(offset, "Runtime module dependency is not linked to analyzed behavior; review loaded code.");
+      }
       if (!kind) {
         const path = memberPath(node.expression)?.join(".") ?? "";
         const text = node.expression.getText(sourceFile);

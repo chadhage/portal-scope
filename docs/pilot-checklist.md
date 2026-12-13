@@ -1,0 +1,93 @@
+# Independent pilot and release evidence checklist
+
+**Unexecuted protocol, not pilot results. Production NO-GO; score unchanged.** Local synthetic/mock tests and documentation cannot satisfy the independent operator, actual pilot, license-owner or independent re-score gates. Complete this checklist privately through an authorized pilot; publish only approved sanitized summaries.
+
+Use the [support matrix](./support-matrix.md), [operator runbook](./operator-runbook.md) and [security guidance](../SECURITY.md). Do not collect customer records, tokens or passwords in this checklist. “Unknown”, “unsupported”, “excluded” and “not run” are legitimate recorded outcomes, not successful qualification.
+
+## Record the release and independent actors
+
+- [ ] Record exact repository revision or archived-source digest, lockfile digest, UI build ID, backend snapshot, Node/npm/browser versions, validation date, command exit codes and CI run/artifact references. A build ID alone does not bind a running backend.
+- [ ] Identify actual authorized administrator, collection operator, independent reviewer, change approver/deployer, business verifier and final sign-off authority in the private record. Record their independence/relationships and actual authority, without inventing contacts.
+- [ ] Record pilot environment and org/site IDs, hostnames, data model, traditional/SPA type, acquisition path, authorization model (including preview status), actual supported site version and production classification. Labels supplied by the operator are declarations requiring corroboration.
+- [ ] Define separately approved nonproduction mutation scope, isolated records and cleanup; production validation is read-only. Exclude no site silently.
+
+## Script A — independent clean-Windows operator (C11)
+
+Use a first-time business operator on a clean Windows machine without the maintainer's Node packages, CLI profiles, browser sessions, state, build or undocumented assistance. Run both a Git clone and **Download ZIP → Extract All** path. Record which prerequisite setup required approved internet/software distribution.
+
+- [ ] Operator follows README prerequisites, verifies Node/npm and runs launcher `--check`; captures each missing/optional dependency disposition.
+- [ ] Operator sets up and launches, records time/errors/help required, and opens the complete private URL without sharing it.
+- [ ] Operator runs and reviews a synthetic mission, approves **simulation only**, exports evidence and correctly identifies its non-live scope.
+- [ ] Operator locks and reopens via launcher/`npm run kit -- open`, including the original custom data directory if tested, without bypassing access checks.
+- [ ] Operator stops/restarts only their instance, follows retention/cleanup, and rehearses a failed/unknown outcome without deleting history to manufacture success or restoring wildcards.
+- [ ] Record completion, failures, prerequisite interventions and independent observer disposition. Maintainer assistance means the “without intervention” acceptance has not passed; record it rather than smoothing it over.
+
+No current local browser test constitutes completion of Script A.
+
+## Script B — independent site denominator and collection
+
+- [ ] Administrator supplies dated authoritative org/environment/site/hostname inventory and source reference independently of cockpit registration. Persisting a declaration is not authenticating its administrative origin.
+- [ ] Reconcile exact unique site IDs with registered targets and collected outcomes. List missing, extra, duplicate, excluded and inaccessible sites. Explain a truly empty administrative site set with evidence; an empty supplied array is insufficient.
+- [ ] For each administrative site, assign exactly one collection disposition: collected-complete, failed, unassessed or explicitly excluded. Their **unique-site counts must sum to the administrative denominator**, without duplicates inflating completion. Failed/unsupported metadata must not become collected-complete.
+- [ ] Separately record wildcard-present, wildcard-absent-with-complete-evidence and wildcard-unknown counts against that same denominator. Unsupported source, unknown security and release gaps are additional dimensions, not “no wildcard” evidence.
+- [ ] Include mixed standard/enhanced sites and inaccessible/unsupported cases in the claimed scope. Reconcile all pages and relevant enabled/disabled/malformed settings. Preserve failures and all excluded scope.
+
+| Private site reference | Admin identity / hostname corroborated | Collection disposition | Wildcard outcome | Source/acquisition gaps | Column-control collection / effective mappings | Missing-evidence disposition |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fill during actual pilot | Not run | Unassessed | Unknown | Not reviewed | Unknown | Next authorized action required |
+
+The registered-only cockpit table cannot prove completeness against an administrative denominator. Inspect detailed records; all-history summaries still omit detailed unsupported/provenance/security states for unselected missions.
+
+## Script C — source/build/artifact/release linkage
+
+- [ ] Traditional site: obtain approved export/source and prove it corresponds to the actual selected release/configuration, not an unrelated directory or later checkout.
+- [ ] SPA: obtain original project, dependency/build inputs, generated assets/artifact hashes, managed solution/version where applicable, deployment-run reference and effective target layers. Confirm the full chain against deployed assets.
+- [ ] Enumerate omitted/generated/external/framework/compiled-only source. Label corpus-supported calls versus unsupported/dynamic/no-caller cases; obtain source-bound human review of **every actual gap**, not a blanket exception.
+- [ ] Compare org/site/sourceHash/releaseId/buildId/artifactHash bindings and capture mismatches. Local DECLARED/LINKED status is not independent release attestation.
+- [ ] Bind sanitized supplemental observations to reviewed source and actual visited behavior. Record unvisited branches and potential callers explicitly as unproven.
+
+## Script D — narrow external delivery and recovery
+
+- [ ] Reviewer approves exact target, settings-only before/after values, source/security/release evidence, plan/artifact digest, expiry and production classification through the organization's approval system.
+- [ ] Immediately before handoff, recheck settings/siblings, views, roles/table permissions, applicable column controls and provenance. Any material drift requires a new plan/review; record the remaining manual race/non-atomicity.
+- [ ] Authorized deployer uses the supported site-specific configuration/ALM process. No broad export upload, permission bypass, direct live cockpit write or unsupported managed-layer edit.
+- [ ] Record per-setting actual outcome and external references, then fresh effective read-back. “Operator declared applied” and “read-back matches” are distinct observations, neither an independent approval.
+- [ ] Rehearse conflict, partial and unknown outcomes in approved nonproduction scope. Stop rather than replay automatically. Preserve actual outcomes and obtain a reviewed explicit-config/release-specific forward recovery; never restore `*`.
+- [ ] Enhanced/SPA promotion: independently inspect approved artifact, dependencies, target layers, promotion outcome and exact effective settings.
+- [ ] Independently compare production release/configuration **read-only** with the approved release. Link authorized nonproduction mutation evidence without describing it as production execution.
+
+## Script E — actual role / record / column / behavior matrix
+
+Create one row for every relevant role/record-scope/column-policy/feature combination and each actual caller requiring coverage. Include anonymous and relevant authenticated identities, allowed and denied record/column cases, GET/POST/PATCH/DELETE where applicable, payload/response/lookup/relationship paths, and user journeys. Do not equate one response on a shared route with all callers.
+
+| Actual identity / role evidence reference | Record scope / isolated data | Column operation and expected allow/deny | Caller / feature / source-release binding | Actual result / sanitized evidence | Status / gap / cleanup |
+| --- | --- | --- | --- | --- | --- |
+| Fill during actual pilot | Not run | Not run | Unbound | No observation | Unverified |
+
+- [ ] Corroborate identities and effective web-role/table-permission/column-profile or enhanced-authorization mappings, rather than trusting typed profile names.
+- [ ] Confirm authentication health before interpreting denial. Generic errors, expired sessions, redirects and 401/403 alone do not prove a specific column-policy deny.
+- [ ] Validate nonempty meaningful allow results and actual excluded-column behavior. A structurally valid but empty response cannot prove access or application correctness.
+- [ ] Exercise feature-specific assertions and actual caller attribution. Record unvisited branches, unsupported cases, failed assertions, absent sessions and cleanup failures as gaps.
+- [ ] Production uses read-only probes/navigation/assertions only. Obtain separate approved isolated nonproduction mutation evidence and cleanup for claimed CRUD paths; a normal mission does not authorize mutation.
+
+## Script F — actual manual-touch and independent-usability metrics (C13)
+
+The following is a **blank measurement protocol**, not estimated savings or simulated business-user evidence. Have the independent operator and observer record actual start/finish timestamps, active minutes and waiting minutes for each task. Define one “manual touch” as one intentional operator action or decision; use that definition consistently. Count approvals explicitly, not as avoidable waste.
+
+| Task | Start / finish | Active / wait minutes | Touches | Critical approvals | Retries / interventions / bypass attempts | Outcome / evidence reference |
+| --- | --- | --- | --- | --- | --- | --- |
+| Prerequisites and launch/reopen | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+| Independent denominator and acquisition | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+| Review and unsupported-case resolution | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+| External approval, delivery and read-back | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+| Role/column/feature verification and recovery | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+| Evidence export, retention and sign-off | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Not run |
+
+Record task completion rate, errors, requests for help, misunderstood statuses, keyboard/mobile obstacles and whether any safety control was bypassed. Report totals and denominator definitions, failed/abandoned tasks and critical approvals. Compare with a baseline only if the same real scope was measured; do not infer savings from test duration.
+
+## Final independent disposition (C12 / C14)
+
+- [ ] Repository **owner/legal** makes and publishes the license/use/distribution decision and required notices. No license grant is inferred from this checklist or the disclaimer.
+- [ ] Independent reviewer checks exact-release evidence for every category and hard gate, including denominator, release linkage, effective controls, behavior, delivery/recovery, privacy, clean operator setup and owner decisions.
+- [ ] Every missing item has an owner-role, next action, scope and explicit unknown/unsupported/excluded/fail disposition. Do not place waiting work in a fictional “blocked” completion bucket.
+- [ ] Record a real independent re-score with rationale only after evidence exists. A 95+ score cannot come from documentation, mocks or local Done cards. Until then **production stays NO-GO and the score is not raised**.

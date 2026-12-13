@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { z } from "zod";
 import {
-  journeyDtoSchema, journeySchema, missionSchema, profileSchema, sitesSchema, stateSchema,
+  journeyDtoSchema, journeySchema, missionSchema as baseMissionSchema, profileSchema, sitesSchema, stateSchema,
   summarize, targetInputSchema, targetSchema,
 } from "../types.ts";
 import type { CockpitState, Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
+import { columnSecuritySchema, sourceProvenanceSchema } from "../../core/qualification.ts";
+
+const missionSchema = baseMissionSchema.and(z.object({
+  inventory: z.object({ columnSecurity: columnSecuritySchema.optional() }).optional(),
+  scan: z.object({ provenance: sourceProvenanceSchema.optional() }).optional(),
+}));
 
 declare const __PORTALSCOPE_BUILD__: string;
 
@@ -109,6 +115,83 @@ const nav: { id: Tab; name: string; icon: keyof typeof icons }[] = [
   { id: "history", name: "Mission history", icon: "clock" }, { id: "setup", name: "Connections & sessions", icon: "settings" },
 ];
 
+function VerificationDimensions({ mission }: { mission: Mission }) {
+  const verification = mission.verification;
+  const security = mission.inventory?.columnSecurity;
+  const provenance = mission.scan?.provenance;
+  const checks = verification?.runtime ?? [];
+  const passed = checks.filter(check => check.status === "PASS").length;
+  const failed = checks.filter(check => check.status === "FAIL").length;
+  const missing = checks.filter(check => ["SKIPPED", "UNVERIFIED"].includes(check.status)).length;
+  return <Panel title="Verification dimensions" subtitle={mission.mode === "synthetic"
+    ? "SIMULATION ONLY — no live release, security or application qualification."
+    : "CONFIG_VERIFIED means scoped configuration checks only, not full verification or release approval."}>
+    <div className="panel-body checks">
+      <div className="check-row"><div><h3>Configuration read-back</h3><p>Exact planned values within the recorded {verification?.scope ?? "unavailable"} scope.
+        No read-back is not a pass; equality alone is not runtime proof.</p></div>
+        <Badge value={verification ? verification.readBackPassed ? "MATCH / SCOPED" : "FAIL" : "UNVERIFIED"} /></div>
+      <div className="check-row"><div><h3>Source / release provenance</h3>
+        <p>{provenance ? `Intake ${provenance.status}; release ${provenance.releaseId}. Local source/artifact linkage is not independent proof of the deployed release.` :
+          "UNVERIFIED — no release-bound provenance in this record, including legacy records. A source hash or Git commit is insufficient."}</p></div>
+        <Badge value={provenance ? `${provenance.status} / INTAKE ONLY` : "UNVERIFIED"} /></div>
+      <div className="check-row"><div><h3>Security / column controls</h3>
+        <p>Collected role/table permission comparison: {verification ? verification.securityUnchanged ? "unchanged within snapshot scope" : "changed / failed" : "unverified"}.
+          Column-control collection: {security?.status ?? "UNKNOWN / legacy snapshot absent"}.
+          {security ? ` Authorization model: ${security.authorizationModel}; ${security.controls.length} collected control(s). ${security.reasons.join("; ")}` : ""}
+          {" "}Neither collection nor unchanged metadata proves effective role/record/column authorization; independent coverage is UNVERIFIED.</p></div>
+        <Badge value={security?.status === "FAIL" || (verification && !verification.securityUnchanged) ? "FAIL" :
+          security?.status === "UNSUPPORTED" ? "UNSUPPORTED" : "UNVERIFIED"} /></div>
+      <div className="check-row"><div><h3>Runtime / behavior coverage</h3>
+        <p>{passed}/{checks.length} recorded checks passed; {failed} failed; {missing} skipped/unverified.
+          {!checks.length ? " No runtime checks recorded." : ""} Unconfigured roles, record scopes, column denies and unvisited branches are not proven by this denominator.</p></div>
+        <Badge value={failed ? "FAIL" : "UNVERIFIED / SCOPED"} /></div>
+      <div className="check-row"><div><h3>Independent sign-off</h3><p>No independent sign-off is established by these local records.
+        External application declarations are not approval or proof of application. Production remains NO-GO pending independent qualification.</p></div><Badge value="UNVERIFIED" /></div>
+    </div>
+  </Panel>;
+}
+
+function RegisteredTargets({ state, mission, open }: { state: CockpitState | null; mission: Mission | null; open: (id: string) => void }) {
+  const rows = state?.targets.map(target => {
+    const history = state.missions.filter(row => row.mode === "live" && row.target.id === target.id)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const latest = history[0];
+    const detail = latest && mission?.mode === "live" && mission.id === latest.id ? mission : undefined;
+    return { target, history, latest, detail };
+  }) ?? [];
+  const total = rows.length;
+  const missing = rows.filter(row => !row.latest).length;
+  const failed = rows.filter(row => row.latest && ["FAILED", "CANCELLED"].includes(row.latest.status)).length;
+  const unsupported = rows.filter(row => row.detail?.inventory?.columnSecurity?.status === "UNSUPPORTED").length;
+  const inspected = rows.filter(row => row.detail?.inventory?.columnSecurity).length;
+  return <Panel title="Registered-target environment register" subtitle="Registered-only scope, not independent administrative discovery or authoritative sign-off.">
+    <div className="panel-body">
+      <p>Denominator: <strong>{total} registered targets</strong>. Organization, environment and hostname are operator declarations; unregistered sites are outside this register.</p>
+      <p className="small muted">History scope: all stored mission summaries via /api/state?history=all, registered targets only.
+        The latest updated stored live run per target is shown; synthetic runs are excluded. Deleted or never-collected evidence is unavailable.
+        Only the selected latest mission has detailed evidence here; summaries cannot prove unsupported-input or security coverage.</p>
+      <ul className="scope-counts" aria-label="Registered scope denominators">
+        <li>Missing/unavailable stored analysis: {missing}/{total}</li>
+        <li>Failed/cancelled latest stored run: {failed}/{total}</li>
+        <li>Unsupported column controls (known): {unsupported}/{total}; detail unknown: {total - inspected}/{total}</li>
+        <li>Independent sign-off unverified: {total}/{total}</li>
+      </ul>
+    </div>
+    <div className="table-wrap"><table><thead><tr><th>Registered scope</th><th>Latest stored live run</th><th>Evidence limits</th><th>Action</th></tr></thead><tbody>
+      {rows.map(({ target, latest, history, detail }) => <tr key={target.id}>
+        <td><strong>{target.name}</strong><p>{target.orgUrl}</p><Badge value={target.environment} /><p>{target.siteUrl}</p><code>{target.siteId}</code></td>
+        <td><Badge value={latest?.status ?? "MISSING / UNAVAILABLE"} /><p>{history.length} stored live run(s)</p></td>
+        <td><p>Column controls: {detail?.inventory?.columnSecurity?.status ?? "UNKNOWN / detail not available"}</p>
+          <p>Source support: {detail?.scan ? detail.scan.errors.length || detail.scan.calls.some(call => call.status !== "RESOLVED" || call.reasons.length)
+            ? "Incomplete / unsupported inputs require review" : "No recorded scan errors; not proof of full source support" : "UNKNOWN / no selected scan"}</p>
+          <p>Independent sign-off: UNVERIFIED</p></td>
+        <td>{latest ? <button onClick={() => open(latest.id)}>Inspect latest evidence</button> : "Locate older evidence or collect a website-scoped analysis"}</td>
+      </tr>)}
+    </tbody></table></div>
+    {!total && <div className="empty">No registered targets. Zero registered targets is not proof of an empty environment.</div>}
+  </Panel>;
+}
+
 export function App() {
   const [unlocked, setUnlocked] = useState(false);
   const [state, setState] = useState<CockpitState | null>(null);
@@ -160,7 +243,7 @@ export function App() {
     const load = async () => {
       if (document.visibilityState === "hidden") return;
       try {
-        const [next, detail] = await Promise.all([api("/state", stateSchema),
+        const [next, detail] = await Promise.all([api("/state?history=all", stateSchema),
           selectedId ? api(`/missions/${selectedId}`, missionSchema) : Promise.resolve(null)]);
         if (alive) { setState(next); setMission(detail); }
       } catch (failure) {
@@ -271,6 +354,9 @@ export function App() {
         <p>This cockpit does not apply live settings changes. Historical statuses are scoped evidence, not authoritative sign-off.</p></div></div>}
       {mission?.error && !["history", "setup"].includes(tab) && <div className="banner error"><Icon name="alert" /><div><strong>Mission did not complete</strong><p>{mission.error}</p></div></div>}
 
+      {["overview", "setup"].includes(tab) && <RegisteredTargets state={state} mission={mission} open={id => { setSelectedId(id); setTab("overview"); }} />}
+      {mission && !["history", "setup"].includes(tab) && <VerificationDimensions mission={mission} />}
+
       {tab === "history" ? <Panel title="Recorded operations" subtitle="Historical statuses reflect recorded scope, not authoritative live sign-off. Synthetic evidence is not live evidence.">
         <div className="table-wrap"><table><thead><tr><th>Mission / target</th><th>Status</th><th>Changes</th><th>Calls</th><th>Started</th><th /></tr></thead><tbody>
           {state?.missions.map(row => <tr key={row.id}><td><strong>{row.target.name}</strong><code>{row.id.slice(0, 8)}</code> <Badge value={row.mode === "synthetic" ? "SYNTHETIC" : row.target.environment} /></td>
@@ -368,7 +454,7 @@ export function App() {
             {!mission.plan && <p className="muted">Gates appear after inventory and source analysis complete.</p>}</div></Panel>
           <Panel title="Approval boundary" subtitle="A local plan is not a live-environment verdict."><div className="panel-body checks">
             <div className="check-row"><div><h3>{mission.plan?.exceptions.length ?? 0} findings requiring attention</h3><p>Unresolved calls and incomplete inputs block changes. No columns are guessed.</p></div><Badge value={mission.plan?.exceptions.length ? "BLOCKED" : mission.plan ? "CLEAR" : "PENDING"} /></div>
-            <div className="check-row"><div><h3>{mission.applied.length} changes {mode ? "simulated" : "recorded applied"}</h3><p>{mode ? "Approval enables simulation only." : "Live settings changes must be handled manually; recorded outcomes are historical."}</p></div><Icon name="lock" /></div>
+            <div className="check-row"><div><h3>{mission.applied.length} changes {mode ? "simulated" : "recorded in application history"}</h3><p>{mode ? "Approval enables simulation only." : "Live settings changes must be handled manually; recorded outcomes are not independent proof of application."}</p></div><Icon name="lock" /></div>
             {mission.verification && <div className="check-row"><div><h3>Verification scope: {mission.verification.scope}</h3><p>{mission.verification.complete ? "Recorded checks passed within this scope; unvisited branches are not proven." : "Configuration and runtime completion are reported separately."}</p></div><Badge value={mission.verification.complete ? "PASS" : "UNVERIFIED"} /></div>}
           </div></Panel></div><div><Panel title="Live mission log" subtitle="Persisted phase events and explicit failures."><div className="panel-body timeline">
             {mission.events.slice(-9).reverse().map((event, index) => <div className={`timeline-item ${event.level}`} key={`${event.at}-${index}`}><span className="dot" /><div>
@@ -392,6 +478,23 @@ export function App() {
         </Panel>{!!mission.plan?.exceptions.length && <Panel title="Blocking findings"><div className="panel-body checks">{mission.plan.exceptions.map(exception =>
           <div className="check-row" key={exception.id}><div><h3>{exception.code}</h3><p>{exception.message}</p></div>{exception.callId && <button onClick={() => setReview(mission.scan?.calls.find(call => call.id === exception.callId) ?? null)}>Review caller</button>}</div>)}</div></Panel>}
         {mission.plan && <div className="evidence"><strong>Plan SHA-256</strong><br /><code>{mission.plan.hash}</code><br />Not proof of deployed release identity or comprehensive drift and permission checks.</div>}
+        {!mode && <Panel title="Manual handoff & recovery" subtitle="No cockpit approval grants live authorization. Direct live settings writes remain disabled.">
+          <div className="panel-body detail-list">
+            <div><h3>Before external delivery</h3><p>Have an independent reviewer confirm the exact organization, website, environment,
+              release/source linkage, explicit before/after values and plan hash. An authorized deployer uses the supported site-specific
+              configuration or ALM process; do not upload a broad site export or edit permissions to force a pass.</p></div>
+            <div><h3>Recollect before handoff</h3><p>Recheck current settings, views, roles, column controls and release evidence.
+              Drift requires a fresh reviewed plan. Manual delivery is not atomic; changes can race after collection.
+              Production validation is read-only and remains NO-GO until independently qualified.</p></div>
+            <div><h3>Partial, conflicting or unknown result</h3><p>Stop and preserve the actual outcome and sanitized read-back.
+              Do not declare the whole batch applied, retry automatically, or restore wildcard values.
+              Recollect, compare each setting and obtain a newly approved explicit configuration or release-specific forward recovery.
+              Session expiry, missing evidence and generic errors remain unverified.</p></div>
+            <div><h3>What a declaration proves</h3><p>Only that an operator made a statement about this plan. Reconciliation checks scoped read-back;
+              it does not attest who approved or deployed it, effective managed layers, runtime behavior, or independent sign-off.</p>
+              {mission.external && <p>External declaration recorded at {mission.external.confirmedAt}; independent corroboration remains UNVERIFIED.</p>}</div>
+          </div>
+        </Panel>}
         {!mode && mission.status === "READY" && !!mission.plan?.changes.length && !mission.plan.exceptions.length &&
           <Panel title="Reconcile an external change" subtitle="Only after an authorized operator applies this batch outside the cockpit. This declaration is not approval or proof of application.">
             <form className="panel-body" onSubmit={event => {

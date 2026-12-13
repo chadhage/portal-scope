@@ -1,0 +1,155 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ReadOnlyDataverseClient } from "../inventory/client.ts";
+import { collect, discoverSites } from "../cockpit/collect.ts";
+import { assessEnvironment } from "../cockpit/environment.ts";
+import type { Target } from "../cockpit/types.ts";
+
+const orgUrl = "https://org.example.invalid";
+const credential = { getToken: async () => ({ token: "synthetic-only" }) };
+const connection = { orgUrl, credential: "azure-cli" as const };
+const target: Target = {
+  ...connection, id: "synthetic-target", name: "Synthetic only", environment: "uat",
+  siteId: "00000000-0000-0000-0000-000000000001", siteUrl: "https://site.example.invalid",
+  dataModel: "standard", sourceMode: "local", sourcePath: "unused", monitorMinutes: 0,
+  createdAt: "2026-12-12T00:00:00.000Z",
+};
+function transport(handler: (url: URL) => Response | Promise<Response>): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, orgUrl);
+    assert.equal(init?.method, "GET");
+    assert.equal(init?.redirect, "manual");
+    return handler(url);
+  };
+}
+const definition = (name: string) => ({
+  LogicalName: name, EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id`,
+});
+
+test("reader follows complete GET pagination and distinguishes absent records from denied access", async () => {
+  let calls = 0;
+  const reader = new ReadOnlyDataverseClient(orgUrl, credential, transport(url => {
+    calls++;
+    return Response.json(url.search ? { value: [{ id: "two" }] } :
+      { value: [{ id: "one" }], "@odata.nextLink": "?$skiptoken=two" });
+  }));
+  assert.deepEqual(await reader.list("rows"), [{ id: "one" }, { id: "two" }]);
+  assert.equal(calls, 2);
+  const absent = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => new Response(null, { status: 404 })));
+  assert.equal(await absent.get("rows(1)"), undefined);
+  await assert.rejects(absent.list("rows"), /404/);
+  const denied = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => new Response(null, { status: 403 })));
+  await assert.rejects(denied.get("rows(1)"), /403/);
+});
+
+test("reader rejects denied malformed repeated and off-origin later pages instead of returning partial no-findings", async () => {
+  for (const [later, expected] of [
+    [() => new Response(null, { status: 403 }), /403/],
+    [() => Response.json({ value: "invalid" }), /record array/],
+    [() => Response.json({ value: [], "@odata.nextLink": "?$skiptoken=two" }), /repeated/],
+    [() => Response.json({ value: [], "@odata.nextLink": "https://other.example.invalid/api/data/v9.2/rows" }), /origin/],
+    [() => Response.json({ value: [], "@odata.nextLink": "" }), /nextLink/],
+    [() => new Response(null, { status: 302, headers: { Location: "https://other.example.invalid" } }), /302/],
+  ] as const) {
+    let calls = 0;
+    const reader = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => {
+      calls++;
+      return calls === 1 ? Response.json({ value: [], "@odata.nextLink": "?$skiptoken=two" }) : later();
+    }));
+    await assert.rejects(reader.list("rows"), expected);
+    assert.equal(calls, 2);
+  }
+});
+
+test("discovery reads paginated mixed models using injected mock transport only", async () => {
+  const fake = transport(url => {
+    const path = decodeURIComponent(url.pathname);
+    const metadata = /EntityDefinitions\(LogicalName='(adx|mspp)_website'\)/.exec(path);
+    if (metadata) return Response.json(definition(`${metadata[1]}_website`));
+    const prefix = path.includes("mspp_websites") ? "mspp" : "adx";
+    const last = url.searchParams.has("$skiptoken");
+    return Response.json({
+      value: [{
+        [`${prefix}_websiteid`]: `${prefix}-${last ? "two" : "one"}`,
+        [`${prefix}_name`]: "Synthetic site", [`${prefix}_primarydomainname`]: `${prefix}.example.invalid`,
+      }],
+      ...(!last ? { "@odata.nextLink": "?$skiptoken=two" } : {}),
+    });
+  });
+  const result = await discoverSites(connection, credential, fake);
+  assert.deepEqual(result.sites.map(site => [site.id, site.dataModel]), [
+    ["adx-one", "standard"], ["adx-two", "standard"], ["mspp-one", "enhanced"], ["mspp-two", "enhanced"],
+  ]);
+  assert.equal(result.sites[0]!.siteUrl, "https://adx.example.invalid");
+});
+
+test("partial denied and unavailable discovery cannot become successful empty inventory", async () => {
+  for (const denyAt of ["enhanced-metadata", "second-page"] as const) {
+    const fake = transport(url => {
+      const path = decodeURIComponent(url.pathname);
+      if (path.includes("mspp_website") || url.searchParams.has("$skiptoken")) {
+        return new Response(null, { status: 403 });
+      }
+      if (path.includes("EntityDefinitions")) return Response.json(definition("adx_website"));
+      return Response.json({
+        value: [{ adx_websiteid: "one", adx_name: "Synthetic" }],
+        ...(denyAt === "second-page" ? { "@odata.nextLink": "?$skiptoken=two" } : {}),
+      });
+    });
+    await assert.rejects(discoverSites(connection, credential, fake), /403/);
+  }
+  await assert.rejects(discoverSites(connection, credential,
+    transport(() => new Response(null, { status: 404 }))), /neither website model/);
+});
+
+function collectionTransport(settings: Record<string, unknown>[], denySettingsPage = false): typeof fetch {
+  return transport(url => {
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("ManyToManyRelationships")) return Response.json({ value: [{
+      Entity1LogicalName: "adx_entitypermission", Entity2LogicalName: "adx_webrole",
+      Entity1NavigationPropertyName: "roles", Entity2NavigationPropertyName: "permissions",
+    }] });
+    const metadata = /EntityDefinitions\(LogicalName='([^']+)'\)/.exec(path);
+    if (metadata) {
+      return ["adx_website", "adx_sitesetting", "adx_webrole", "adx_entitypermission"].includes(metadata[1]!) ?
+        Response.json(definition(metadata[1]!)) : new Response(null, { status: 404 });
+    }
+    if (path.includes(`adx_websites(${target.siteId})`)) return Response.json({ adx_websiteid: target.siteId });
+    if (path.endsWith("adx_sitesettings")) {
+      if (denySettingsPage && url.searchParams.has("$skiptoken")) return new Response(null, { status: 403 });
+      return Response.json({ value: settings, ...(denySettingsPage ? { "@odata.nextLink": "?$skiptoken=denied" } : {}) });
+    }
+    if (path.endsWith("adx_webroles") || path.endsWith("adx_entitypermissions")) return Response.json({ value: [] });
+    throw new Error(`Unexpected mock request: ${path}`);
+  });
+}
+
+test("actual collector preserves disabled malformed wildcard evidence and explicit unknown column controls", async () => {
+  const settings = [
+    { adx_sitesettingid: "one", adx_name: "Webapi/account/fields", adx_value: "*" },
+    { adx_sitesettingid: "two", adx_name: "Webapi/account/enabled", adx_value: "false" },
+    { adx_sitesettingid: "three", adx_name: " Webapi//fields ", adx_value: "*" },
+  ];
+  const { inventory } = await collect(target, credential, collectionTransport(settings));
+  assert.equal(inventory.settings.length, 3);
+  assert.equal(inventory.columnSecurity!.status, "UNKNOWN");
+  assert.equal(inventory.columnSecurity!.authorizationModel, "unknown");
+  assert.ok(inventory.errors.some(reason => /Malformed/.test(reason)));
+  assert.ok(inventory.errors.some(reason => /Table metadata not found/.test(reason)));
+  const result = assessEnvironment({
+    environment: target.environment, orgUrl,
+    discovery: { status: "complete", sites: [{ id: target.siteId, name: "Synthetic", dataModel: "standard" }] },
+    outcomes: [{ siteId: target.siteId, dataModel: "standard", status: "collected", inventory }],
+  });
+  assert.equal(result.wildcardStatus, "present");
+  assert.equal(result.sites[0]!.wildcards.length, 2);
+  assert.equal(result.sites[0]!.columnSecurity.status, "UNKNOWN");
+});
+
+test("actual collection rejects denied setting pagination and unnamed settings rather than claiming wildcard absence", async () => {
+  await assert.rejects(collect(target, credential, collectionTransport([], true)), /403/);
+  await assert.rejects(collect(target, credential, collectionTransport([
+    { adx_sitesettingid: "unnamed", adx_name: null, adx_value: "*" },
+  ])), /name is missing or not text/);
+});

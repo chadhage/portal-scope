@@ -1,6 +1,16 @@
 node_modules/
 dist/
-evidence/
+evidence/*
+!evidence/remediation/
+evidence/remediation/*
+!evidence/remediation/cards.json
+!evidence/remediation/board.json
+!evidence/remediation/activity.json
+!evidence/remediation/integration.json
+!evidence/remediation/purple.json
+!evidence/remediation/gold.json
+!evidence/remediation/yellow.json
+!evidence/remediation/cyan.json
 .env
 .env.*
 !.env.example

@@ -5,6 +5,8 @@ import { dirname, join, parse, resolve } from "node:path";
 import { z } from "zod";
 import { journeyDtoSchema, missionSchema, profileSchema, targetInputSchema, targetSchema } from "./types.ts";
 import type { Journey, Mission, RoleProfile, Target } from "./types.ts";
+import { administrativeInventoryRecordSchema, environmentAssessmentRecordSchema } from "./register.ts";
+import type { AdministrativeInventoryRecord, EnvironmentAssessmentRecord } from "./register.ts";
 
 export function defaultDataDirectory(root: string): string {
   const workspace = createHash("sha256").update(resolve(root)).digest("hex").slice(0, 16);
@@ -14,6 +16,7 @@ export function defaultDataDirectory(root: string): string {
 export class Store {
   readonly directory: string;
   private cache = new Map<string, { modified: number; mission: Mission }>();
+  private administrativeWrite: Promise<void> = Promise.resolve();
   constructor(directory: string) {
     this.directory = resolve(directory);
     if (this.directory === parse(this.directory).root || this.directory === resolve(homedir())) {
@@ -54,6 +57,37 @@ export class Store {
     const index = targets.findIndex(row => row.id === target.id);
     if (index < 0) targets.push(target); else targets[index] = target;
     await this.write("targets.json", targets);
+  }
+  async administrativeInventories(): Promise<AdministrativeInventoryRecord[]> {
+    const value = await this.read("administrative-inventories.json");
+    return value === undefined ? [] : z.array(administrativeInventoryRecordSchema).parse(value);
+  }
+  async saveAdministrativeInventory(record: AdministrativeInventoryRecord): Promise<void> {
+    const parsed = administrativeInventoryRecordSchema.parse(record);
+    await this.serializeRegisterWrite(async () => {
+      const records = await this.administrativeInventories();
+      if (records.some(row => row.id === parsed.id)) throw new Error("An administrative inventory snapshot cannot be overwritten.");
+      await this.write("administrative-inventories.json", [...records, parsed]);
+    });
+  }
+  private async serializeRegisterWrite(operation: () => Promise<void>): Promise<void> {
+    const previous = this.administrativeWrite;
+    let release!: () => void;
+    this.administrativeWrite = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try { await operation(); } finally { release(); }
+  }
+  async environmentAssessments(): Promise<EnvironmentAssessmentRecord[]> {
+    const value = await this.read("environment-assessments.json");
+    return value === undefined ? [] : z.array(environmentAssessmentRecordSchema).parse(value);
+  }
+  async saveEnvironmentAssessment(record: EnvironmentAssessmentRecord): Promise<void> {
+    const parsed = environmentAssessmentRecordSchema.parse(record);
+    await this.serializeRegisterWrite(async () => {
+      const records = await this.environmentAssessments();
+      if (records.some(row => row.id === parsed.id)) throw new Error("An environment assessment snapshot cannot be overwritten.");
+      await this.write("environment-assessments.json", [...records, parsed]);
+    });
   }
   async missions(): Promise<Mission[]> {
     const names = await readdir(join(this.directory, "missions"));

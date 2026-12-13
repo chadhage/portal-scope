@@ -1,0 +1,38 @@
+{
+  "contractVersion": 1,
+  "stage": "local-integration-verified",
+  "baselineCommit": "b38b383ef33557f5f23bc7a871935fdf5302800b",
+  "baselineIncludedExistingUserChanges": true,
+  "accepted": ["P01","P02","P03","P04","P05","P06","P07","P08","P09","G01","G02","G03","G04","G05","G06","G07","G08","G09","Y01","Y02","Y03","Y04","Y05","Y06","Y07","Y08","Y09","Y10","C01","C02","C03","C04","C05","C06","C08","C09","C10"],
+  "pending": {
+    "C07": "Configuration and local structure checks exist, but Done requires an actual exact-revision CI run with clean installation, Node/browser validation, and retained artifacts. No remote CI run is authorized or claimed in this local session."
+  },
+  "validation": [
+    {"command":"npm run typecheck","result":"PASS","scope":"shared additive contracts"},
+    {"command":"npm test","result":"PASS","passed":48,"failed":0,"scope":"pre-integration local baseline"},
+    {"command":"node --test tests\\remediation-board.test.ts","result":"PASS","passed":2,"failed":0,"scope":"one-piece WIP, empirical evidence, integration acceptance and external-qualification guards"},
+    {"command":"node --test tests\\history-api.test.ts","result":"PASS","passed":1,"failed":0,"scope":"all-history denominator, invalid query and authentication"},
+    {"command":"npm run typecheck","result":"PASS","scope":"integrated Purple and Gold"},
+    {"command":"node --test tests\\environment.test.ts tests\\inventory-reader.test.ts tests\\column-security.test.ts tests\\source-provenance.test.ts tests\\scanner-corpus.test.ts tests\\inventory-scanner.test.ts","result":"PASS","passed":93,"failed":0,"scope":"Purple and Gold combined integration"},
+    {"command":"node --test tests\\evidence-intake-cli.test.ts tests\\environment-api.test.ts tests\\register-api.test.ts tests\\history-api.test.ts","result":"PASS","passed":5,"failed":0,"scope":"persisted administrative comparison, full history, and local provenance/observation intake"},
+    {"command":"npm run build","result":"PASS","scope":"fresh isolated Cyan integration copy; protected running cockpit assets unchanged","warnings":"Pre-existing dependency PURE-annotation warnings from Rollup."},
+    {"command":"npm run runtime -- cockpit.spec.ts microsite.spec.ts","result":"PASS","passed":10,"failed":0,"scope":"fresh isolated integrated UI, keyboard/responsive workflows, denominators, scoped outcomes and mock declarations"},
+    {"command":"npm run typecheck","result":"PASS","scope":"final integrated four-lane source and coordinator APIs"},
+    {"command":"node --test tests\\qualification-persistence.test.ts tests\\verification.test.ts","result":"PASS","passed":4,"failed":0,"scope":"source manifest storage, conservative legacy downgrade, mandatory-warning ordering/idempotence, imported PASS rejection, cache-retry warnings and denial semantics"},
+    {"command":"npm test","result":"PASS","passed":144,"failed":0,"skipped":0,"scope":"complete final integrated Node suite, including delivery engine, authenticated handoff routing, source intake, persistence and Kanban guards"},
+    {"command":"npm run build","result":"PASS","scope":"fresh isolated final four-lane production build after the migration-order correction; root dist untouched","warnings":"Pre-existing dependency PURE-annotation warnings from Rollup."},
+    {"command":"npm run runtime","result":"PASS","passed":14,"failed":0,"scope":"complete final isolated Chromium suite; synthetic and mock local servers only, including actual browser response paths, write approvals, expired sessions, generic errors, scoped legacy status, keyboard and responsive workflows"},
+    {"command":"Get-FileHash","result":"PASS","filesCompared":55,"scope":"root and tested isolated copy match for cockpit, core, inventory, scanner, runtime and tests, plus CLI, package manifests, TypeScript configuration and the informational page"},
+    {"command":"node --test tests\\remediation-board.test.ts","result":"PASS","passed":2,"failed":0,"scope":"final generated board gates; separately asserted 37 Done, 15 To do and zero In progress, with all remaining next actions inspected"}
+  ],
+  "resolvedIntegrationFindings": [
+    "Initial integrated Chromium run passed 13/14: one legacy UI expectation omitted the mandatory UNVERIFIED release/security check. Corrected the expected denominator and confirmed the full 14/14 suite.",
+    "Expanded persistence regression exposed changing warning order on a second legacy parse. Canonicalization now preserves the first warning position, removes duplicates and replaces imported PASS claims; repeated parsing and JSON round trips pass without denominator or order drift."
+  ],
+  "limitations": [
+    "No tenant sign-in, live endpoint access or live change is authorized in this run.",
+    "The pre-existing cockpits on ports 4173 and 4175 are not restarted or updated.",
+    "Local and mock evidence cannot qualify a platform path, independent clean-machine operator test, owner license decision or a 95 score.",
+    "Done cards require explicit coordinator integration acceptance; submitted lane results alone are not integration acceptance."
+  ]
+}

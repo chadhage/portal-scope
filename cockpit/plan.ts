@@ -2,9 +2,30 @@ import { canonical } from "../core/types.ts";
 import type { Inventory, Scan } from "../core/types.ts";
 import { allowedColumns, auditConfig, auditCoverage, auditNames, explicitColumns, logicalColumn } from "../audit/index.ts";
 import { sha256 } from "./source.ts";
+import { securityHash } from "./security.ts";
+export { securityHash } from "./security.ts";
 import type { ColumnEvidence, Exception, Plan, Resolution, Target } from "./types.ts";
 
-export const securityHash = (inv: Inventory): string => sha256(canonical({ roles: inv.roles, permissions: inv.permissions }));
+const sortedRows = <T>(rows: T[]): T[] => [...rows].sort((a, b) => canonical(a).localeCompare(canonical(b)));
+const strings = (rows: string[]) => [...new Set(rows)].sort();
+export function provenanceBinding(scan: Scan) {
+  if (!scan.provenance) return null;
+  const { recordedAt: _at, ...provenance } = scan.provenance;
+  return { ...provenance, evidenceReferences: strings(provenance.evidenceReferences) };
+}
+export function relevantSnapshotHash(inv: Inventory, scan: Scan): string {
+  return sha256(canonical({
+    identity: { environment: inv.environment, orgUrl: inv.orgUrl, siteUrl: inv.siteUrl, siteId: inv.siteId, dataModel: inv.dataModel },
+    siteVersion: inv.siteVersion, siteVersionEvidence: inv.siteVersionEvidence,
+    settings: sortedRows(inv.settings),
+    tables: sortedRows(inv.tables.map(table => ({
+      ...table, attributes: strings(table.attributes), lookupAttributes: strings(table.lookupAttributes),
+    }))),
+    security: securityHash(inv), errors: strings(inv.errors),
+    sourceHash: scan.sourceHash, provenance: provenanceBinding(scan),
+    sourceManifest: scan.manifest ? sortedRows(scan.manifest) : null,
+  }));
+}
 export const audit = (inv: Inventory, scan: Scan) => [auditConfig(inv), auditNames(inv), auditCoverage(inv, scan)];
 export function reviewCalls(scan: Scan, resolutions: Resolution[], target: Target): Scan {
   const reviewed = structuredClone(scan);
@@ -96,10 +117,6 @@ export function makePlan(target: Target, inv: Inventory, originalScan: Scan, res
         ...(setting.etag ? { etag: setting.etag } : {}), evidence: required,
       });
       candidate.settings.find(row => row.id === setting.id)!.value = after;
-      if (!synthetic && !setting.etag) exceptions.push({
-        id: `${setting.id}:etag`, table: table.logicalName, code: "CONDITIONAL_UPDATE_UNAVAILABLE",
-        message: "The setting has no ETag. Automatic modification is blocked rather than risking an unguarded overwrite.",
-      });
     }
   }
   const proposedGates = audit(candidate, scan);
@@ -113,10 +130,15 @@ export function makePlan(target: Target, inv: Inventory, originalScan: Scan, res
   }
   const hash = sha256(canonical({
     target: { id: target.id, siteId: target.siteId, orgUrl: target.orgUrl, siteUrl: target.siteUrl, environment: target.environment },
-    sourceHash: scan.sourceHash, settings: inv.settings, security: securityHash(inv), changes, resolutions,
+    sourceHash: scan.sourceHash, snapshotHash: relevantSnapshotHash(inv, scan),
+    changes: sortedRows(changes.map(change => ({ ...change, evidence: sortedRows(change.evidence) }))),
+    resolutions: sortedRows(resolutions.map(row => row.kind === "out-of-scope" ? row : ({
+      ...row, columns: Object.fromEntries(Object.entries(row.columns).map(([table, columns]) => [table, strings(columns)])),
+    }))),
   }));
   return {
     hash, generatedAt: new Date().toISOString(), sourceHash: scan.sourceHash, securityHash: securityHash(inv),
+    snapshotHash: relevantSnapshotHash(inv, scan),
     changes, exceptions, currentGates: audit(inv, scan), proposedGates, columnEvidence: evidence,
   };
 }

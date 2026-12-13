@@ -2,25 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { inventory, sha } from "../fixtures/factory.ts";
+import { inventory, scan as fixtureScan, sha } from "../fixtures/factory.ts";
 import { Engine, evidenceFor, syntheticSource } from "../cockpit/engine.ts";
 import { Runtime } from "../cockpit/runtime.ts";
 import { Store } from "../cockpit/store.ts";
 import { runningCockpit, startCockpit } from "../cockpit/server.ts";
-import { missionSchema, targetInputSchema } from "../cockpit/types.ts";
-import type { RuntimeCheck, Target } from "../cockpit/types.ts";
+import { inventorySchema, missionSchema, scanSchema, targetInputSchema } from "../cockpit/types.ts";
+import type { CockpitScan, RuntimeCheck, Target } from "../cockpit/types.ts";
 import { writeSetting } from "../cockpit/write.ts";
 import { makePlan, reviewCalls } from "../cockpit/plan.ts";
 import { downloadSource, readSource } from "../cockpit/source.ts";
 import { canonical } from "../core/types.ts";
 
 async function directory(t: { after(fn: () => Promise<void>): void }) {
-  const root = await mkdtemp(join(tmpdir(), "power-pages-cockpit-test-"));
+  const root = await mkdtemp(resolve(".yellow-cockpit-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -28,6 +27,44 @@ async function directory(t: { after(fn: () => Promise<void>): void }) {
 test("canonical digests distinguish ordered sequences but ignore object key order", () => {
   assert.notEqual(canonical({ steps: ["fill", "submit"] }), canonical({ steps: ["submit", "fill"] }));
   assert.equal(canonical({ b: 2, a: 1 }), canonical({ a: 1, b: 2 }));
+});
+
+test("plan bindings preserve optional qualification, normalize sets, and retain ordered views", () => {
+  const inv = inventory(), scan: CockpitScan = fixtureScan();
+  const target: Target = { ...targetInputSchema.parse({ name: "Binding", environment: "uat",
+    orgUrl: "https://test.crm.dynamics.com", siteUrl: inv.siteUrl, siteId: randomUUID() }),
+    id: randomUUID(), createdAt: new Date().toISOString() };
+  inv.columnSecurity = { contractVersion: 1, authorizationModel: "power-pages", status: "UNKNOWN",
+    collectedAt: new Date().toISOString(), evidenceReferences: ["ref:b", "ref:a"], reasons: ["Unqualified"],
+    controls: [{ id: "one", table: "fixture_order", column: "fixture_name", roleIds: ["b", "a"], privileges: ["read", "update"] }] };
+  scan.provenance = { contractVersion: 1, acquisition: "operator-local", status: "LINKED",
+    sourceHash: scan.sourceHash, orgUrl: target.orgUrl, siteId: target.siteId, releaseId: "release",
+    artifactHash: sha("artifact"), buildId: "build", evidenceReferences: ["ref:b", "ref:a"], recordedAt: new Date().toISOString() };
+  assert.deepEqual(inventorySchema.parse(inv).columnSecurity, inv.columnSecurity);
+  assert.deepEqual(scanSchema.parse(scan).provenance, scan.provenance);
+  assert.equal(inventorySchema.parse(inventory()).columnSecurity, undefined);
+  assert.equal(Object.hasOwn(scanSchema.parse({ ...fixtureScan(), manifest: undefined }), "manifest"), false);
+  assert.equal(scanSchema.safeParse({ ...fixtureScan(), manifest: [{ path: "bad", disposition: "unknown", fingerprint: sha("bad") }] }).success, false);
+  const hash = () => makePlan(target, inv, scan, [], true).hash;
+  const initial = hash();
+  inv.settings.reverse(); inv.tables.reverse(); inv.roles.reverse(); inv.permissions.reverse();
+  inv.columnSecurity.controls[0]!.roleIds.reverse(); inv.columnSecurity.controls[0]!.privileges.reverse();
+  inv.columnSecurity.evidenceReferences.reverse(); scan.provenance.evidenceReferences.reverse();
+  for (const table of inv.tables) { table.attributes.reverse(); table.lookupAttributes.reverse(); }
+  assert.equal(hash(), initial);
+  scan.provenance.releaseId = "other-release"; assert.notEqual(hash(), initial);
+  scan.provenance.releaseId = "release";
+  inv.columnSecurity.controls[0]!.column = "fixture_private"; assert.notEqual(hash(), initial);
+  inv.columnSecurity.controls[0]!.column = "fixture_name";
+  const table = inv.tables[0]!;
+  table.view = { id: "view", name: "view", public: true, active: true, columns: ["one", "two"] };
+  const ordered = hash(); table.view.columns.reverse(); assert.notEqual(hash(), ordered);
+  scan.manifest = [{ path: "calls.js", disposition: "analyzed", fingerprint: sha("calls") },
+    { path: "dependencies", disposition: "excluded-tree", fingerprint: sha("exclusion-policy") }];
+  assert.deepEqual(scanSchema.parse(scan).manifest, scan.manifest);
+  const manifestBound = hash();
+  scan.manifest.reverse(); assert.equal(hash(), manifestBound);
+  scan.manifest[0]!.fingerprint = sha("changed-exclusion"); assert.notEqual(hash(), manifestBound);
 });
 
 test("source acquisition fails closed until site type and workflow are established", async () => {
@@ -76,6 +113,13 @@ test("synthetic missions require an exact approved plan and preserve their evide
   assert.equal(legacyLive.status, "CONFIG_VERIFIED");
   assert.equal(legacyLive.verification?.complete, false);
   assert.equal(legacyLive.verification?.runtime.at(-1)?.status, "UNVERIFIED");
+  assert.equal(legacyLive.verification?.dimensions?.provenance.status, "UNKNOWN");
+  assert.equal(legacyLive.verification?.dimensions?.columnSecurity.status, "UNKNOWN");
+  const missingDimensions = structuredClone(legacyLive);
+  delete missingDimensions.verification!.dimensions;
+  const legacyScoped = missionSchema.parse(missingDimensions);
+  assert.equal(legacyScoped.verification?.dimensions?.signOff.status, "UNKNOWN");
+  assert.equal(legacyScoped.verification?.complete, false);
 });
 
 test("unsupported calls block application until a review matches the source hash", async t => {
@@ -130,7 +174,7 @@ class ProbeRuntime extends Runtime {
     return [{ name: "Injected test transport", profile: "Synthetic test profile", status: "PASS", message: "Not live tenant evidence." }];
   }
 }
-async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWildcard = false) {
+async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWildcard = false, runtimeFactory?: (store: Store) => Runtime) {
   const root = await directory(t);
   const sourcePath = join(root, "site");
   await mkdir(sourcePath);
@@ -193,8 +237,10 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
     throw new Error(`Unhandled test transport request: ${url.href}`);
   };
   const store = new Store(join(root, "state")); await store.initialize(); await store.saveTarget(target);
-  const engine = new Engine(store, new ProbeRuntime(store), { fetcher, credential: { getToken: async () => ({ token: "synthetic-test-token" }) } });
-  return { engine, store, target, settings, writes, sourcePath, failSecond: () => { failSecond = true; } };
+  const engine = new Engine(store, runtimeFactory?.(store) ?? new ProbeRuntime(store), {
+    fetcher, credential: { getToken: async () => ({ token: "synthetic-test-token" }) }, cacheRetryDelay: async () => {},
+  });
+  return { engine, store, target, settings, writes, sourcePath, fixtureInventory: fixture, failSecond: () => { failSecond = true; } };
 }
 
 test("live approval is disabled before any credentials or settings write", async t => {
@@ -220,10 +266,14 @@ test("sibling enabled-setting drift cannot result in a live write", async t => {
   assert.equal(fixture.writes.length, 0);
 });
 
-test("external application is declared separately and read back without a live write", async t => {
+test("no-ETag external application is declared separately and read back without a live write", async t => {
   const fixture = await liveFixture(t);
+  for (const setting of fixture.settings) setting.etag = "";
   const created = await fixture.engine.create(fixture.target);
   const plan = await fixture.engine.wait(created.id); assert.ok(plan.plan);
+  assert.equal(plan.status, "READY");
+  assert.equal(plan.plan.changes[0]?.etag, undefined);
+  await assert.rejects(fixture.engine.approve(plan.id, plan.plan.hash, true), /Direct live updates are disabled/);
   await assert.rejects(fixture.engine.verify(plan.id), /applied externally/);
   await assert.rejects(fixture.engine.verifyExternal(plan.id, "0".repeat(64), true, "Reviewed external change"), /exact reviewed plan/);
   const change = plan.plan.changes[0]; assert.ok(change);
@@ -254,6 +304,153 @@ test("external reconciliation rejects changed targets and reports failed read-ba
   assert.equal(result.verification?.complete, false);
   assert.equal(fixture.writes.length, 0);
 });
+
+test("engine cache retry retains unverified release/security coverage through reload and export", async t => {
+  let probes = 0;
+  class RetryRuntime extends Runtime {
+    override async verify(): Promise<RuntimeCheck[]> {
+      probes++;
+      return [{ name: "GET cache probe", profile: "Fixture reader", status: probes === 1 ? "FAIL" : "PASS",
+        httpStatus: probes === 1 ? 400 : 200, message: probes === 1 ? "Attribute not enabled" : "Cache refreshed" }];
+    }
+  }
+  const fixture = await liveFixture(t, false, store => new RetryRuntime(store));
+  const created = await fixture.engine.create(fixture.target);
+  const planned = await fixture.engine.wait(created.id);
+  for (const change of planned.plan!.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+  await fixture.engine.verifyExternal(created.id, planned.plan!.hash, true, "External settings-only application completed");
+  await fixture.engine.wait(created.id);
+  const reloaded = await new Store(fixture.store.directory).mission(created.id);
+  assert.ok(reloaded);
+  assert.equal(probes, 2);
+  assert.equal(reloaded.status, "CONFIG_VERIFIED");
+  assert.equal(reloaded.verification?.complete, false);
+  const exported = evidenceFor(reloaded).mission;
+  assert.equal(exported.verification?.runtime.filter(row => row.name === "Release and security coverage").length, 1);
+  assert.equal(exported.verification?.runtime.find(row => row.name === "Release and security coverage")?.status, "UNVERIFIED");
+  assert.ok(exported.exportEvidence?.missingDimensions.includes("provenance"));
+  assert.ok(exported.exportEvidence?.missingDimensions.includes("columnSecurity"));
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("engine handoff is persisted expiring read-only and refuses fresh sibling drift", async t => {
+  const fixture = await liveFixture(t);
+  const created = await fixture.engine.create(fixture.target);
+  await fixture.engine.wait(created.id);
+  const drafted = await fixture.engine.draftHandoff(created.id);
+  assert.ok(drafted.handoff);
+  const manifest = drafted.handoff.manifest;
+  const approved = await fixture.engine.approveHandoff(created.id, {
+    target: manifest.target, planHash: manifest.planHash, artifactDigest: manifest.artifactDigest,
+    confirmed: true, reviewer: "Fixture reviewer", note: "Reviewed settings-only fixture manifest",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  const approvalId = approved.handoff!.approval!.id;
+  await assert.rejects(fixture.engine.prepareHandoff(created.id, randomUUID()), /Exact current/);
+  const prepared = await fixture.engine.prepareHandoff(created.id, approvalId);
+  assert.ok(prepared.handoff?.preparedAt);
+  assert.equal((await new Store(fixture.store.directory).mission(created.id))?.handoff?.approval?.id, approvalId);
+  fixture.settings[0]!.value = "false";
+  await assert.rejects(fixture.engine.prepareHandoff(created.id, approvalId), /drifted/);
+  assert.equal((await fixture.store.mission(created.id))?.handoff?.preparedAt, undefined);
+  await fixture.engine.revokeHandoff(created.id, approvalId);
+  await assert.rejects(fixture.engine.prepareHandoff(created.id, approvalId), /revoked/);
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("external outcomes survive restart and duplicate declarations never schedule application", async t => {
+  const fixture = await liveFixture(t, true);
+  const created = await fixture.engine.create(fixture.target);
+  await fixture.engine.wait(created.id);
+  const draft = await fixture.engine.draftHandoff(created.id);
+  const manifest = draft.handoff!.manifest;
+  assert.equal(manifest.changes.length, 2);
+  const approved = await fixture.engine.approveHandoff(created.id, {
+    target: manifest.target, planHash: manifest.planHash, artifactDigest: manifest.artifactDigest, confirmed: true,
+    reviewer: "Fixture reviewer", note: "Reviewed both settings and local evidence",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  await fixture.engine.prepareHandoff(created.id, approved.handoff!.approval!.id);
+  const input = { declarationId: randomUUID(), artifactDigest: manifest.artifactDigest, planHash: manifest.planHash,
+    declaredStatus: "PARTIAL" as const, confirmed: true as const, note: "External operator reports a partial outcome" };
+  const declared = await fixture.engine.declareExternal(created.id, input);
+  assert.equal(declared.external?.outcome?.state, "UNKNOWN");
+  assert.equal(declared.applied.length, 0);
+  const restarted = new Engine(new Store(fixture.store.directory), new ProbeRuntime(fixture.store));
+  assert.equal((await restarted.declareExternal(created.id, input)).external?.confirmedAt, declared.external?.confirmedAt);
+  await assert.rejects(restarted.declareExternal(created.id, { ...input, declarationId: randomUUID() }), /already exists/);
+  fixture.settings.find(row => row.id === manifest.changes[0]!.settingId)!.value = manifest.changes[0]!.after;
+  await fixture.engine.verify(created.id);
+  const partial = await fixture.engine.wait(created.id);
+  assert.equal(partial.external?.outcome?.state, "PARTIAL");
+  assert.equal(partial.verification?.complete, false);
+  assert.equal(partial.status, "FAILED");
+  const interrupted = { ...partial, status: "VERIFYING" as const };
+  await fixture.store.saveMission(interrupted);
+  await restarted.recover();
+  const recovered = await new Store(fixture.store.directory).mission(created.id);
+  assert.equal(recovered?.external?.declaration?.declaredStatus, "PARTIAL");
+  assert.equal(recovered?.external?.outcome?.state, "UNKNOWN");
+  assert.equal(recovered?.status, "FAILED");
+  assert.equal(recovered?.verification, undefined);
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("fresh metadata drift invalidates prior runtime claims even when approved values still match", async t => {
+    const fixture = await liveFixture(t);
+    const created = await fixture.engine.create(fixture.target);
+    const planned = await fixture.engine.wait(created.id);
+    for (const change of planned.plan!.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+    await fixture.engine.verifyExternal(created.id, planned.plan!.hash, true, "External process applied only the approved settings");
+    const first = await fixture.engine.wait(created.id);
+    assert.equal(first.status, "CONFIG_VERIFIED", first.error);
+    assert.ok(first.verification?.runtime.some(row => row.name === "Injected test transport"));
+    await fixture.store.saveTarget({ ...fixture.target, siteUrl: "https://changed.powerappsportals.com" });
+    await assert.rejects(fixture.engine.verify(created.id), /Target configuration changed/);
+    assert.ok((await fixture.store.mission(created.id))?.verification?.invalidatedAt);
+    await fixture.store.saveTarget(fixture.target);
+    fixture.fixtureInventory.tables[0]!.attributes.push("fixture_new_metadata_column");
+    await fixture.engine.verify(created.id);
+    const drifted = await fixture.engine.wait(created.id);
+    assert.equal(drifted.verification?.readBackPassed, true);
+    assert.equal(drifted.status, "FAILED");
+    assert.ok(drifted.verification?.invalidatedAt);
+    assert.equal(drifted.verification?.dimensions?.configuration.status, "UNKNOWN");
+    assert.equal(drifted.verification?.runtime.some(row => row.name === "Injected test transport"), false);
+    assert.equal(drifted.verification?.complete, false);
+    assert.equal(fixture.writes.length, 0);
+  });
+
+  test("v1 export redacts secrets local paths unrelated values and declares integrity scope", async t => {
+    const store = new Store(await directory(t)); await store.initialize();
+    const engine = new Engine(store);
+    const created = await engine.create();
+    const record = await engine.wait(created.id);
+    record.inventory!.settings.push({ id: "private-setting", name: "Private/ApiKey", value: "private-unrelated-value" });
+    record.inventory!.roles[0]!.attributes.private = { password: "private-password", nested: { token: "private-attribute-token" } };
+    record.sourceDirectory = "C:\\Users\\private-person\\source";
+    record.target.sourcePath = record.sourceDirectory;
+    record.scan!.sourceRoot = record.sourceDirectory;
+    record.scan!.calls[0]!.url = "/_api/fixture_orders?$filter=private-filter-value";
+    record.warnings.push("Authorization=private-auth https://user:private-url-secret@example.invalid/?access_token=private-query-secret C:\\Users\\private-person\\file.js");
+    const report = evidenceFor(record);
+    const serialized = JSON.stringify(report);
+    for (const secret of ["private-unrelated-value", "private-password", "private-attribute-token", "private-person",
+      "private-filter-value", "private-auth", "private-url-secret", "private-query-secret"]) assert.equal(serialized.includes(secret), false, secret);
+    assert.equal(report.format, "power-pages-cockpit/v1");
+    assert.equal(report.mission.exportEvidence?.schemaVersion, 1);
+    assert.equal(report.mission.exportEvidence?.freshness, "RECORDED_ONLY");
+    assert.match(report.mission.exportEvidence!.integrityScope, /not deployable/);
+    assert.deepEqual(report.mission.exportEvidence?.missingDimensions, ["configuration", "provenance", "columnSecurity", "runtime", "signOff"]);
+    const { integrity, ...content } = report;
+    assert.equal(integrity.sha256, sha(JSON.stringify(content)));
+    assert.equal(record.inventory!.settings.at(-1)!.value, "private-unrelated-value");
+    assert.ok(missionSchema.safeParse(report.mission).success);
+    const filename = join(store.directory, "redacted-report.json");
+    await writeFile(filename, serialized);
+    const result = await promisify(execFile)(process.execPath, ["cli.ts", "verify", filename], { cwd: resolve(".") });
+    assert.match(result.stdout, /"integrity": "verified"/);
+  });
 
 test("production requires a separate exact confirmation before scheduling writes", async t => {
   const fixture = await liveFixture(t);
@@ -288,7 +485,7 @@ test("writer is disabled before token acquisition even for a model-bound update"
 });
 
 test("cockpit API requires its local key, rejects cross-origin mutation, and does not expose session state", async t => {
-  const root = await mkdtemp(join(tmpdir(), "power-pages-cockpit-http-test-"));
+  const root = await mkdtemp(resolve(".yellow-cockpit-http-test-"));
   const key = sha("synthetic-test-access-key");
   const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: root, accessKey: key, toolCapabilities: [] });
   t.after(async () => { await cockpit.close(); await rm(root, { recursive: true, force: true }); });
@@ -316,7 +513,7 @@ test("cockpit API requires its local key, rejects cross-origin mutation, and doe
 });
 
 test("local reopen verifies the private record and never returns the access key through HTTP", async t => {
-  const root = await mkdtemp(join(tmpdir(), "power-pages-cockpit-reopen-"));
+  const root = await mkdtemp(resolve(".yellow-cockpit-reopen-"));
   const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: root, toolCapabilities: [] });
   t.after(async () => { await cockpit.close(); await rm(root, { recursive: true, force: true }); });
   const filename = join(root, "server.lock");

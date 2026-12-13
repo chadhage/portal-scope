@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { ENVIRONMENTS } from "../core/types.ts";
+import { columnSecuritySchema, sourceManifestSchema, sourceProvenanceSchema } from "../core/qualification.ts";
+export type { SourceManifestEntry } from "../core/qualification.ts";
+import { scopedDimensions, normalizeReleaseSecurityWarnings } from "./verification.ts";
 import type { CallSite, Gate, Inventory, Json, Scan, Table } from "../core/types.ts";
 
 export class OperationError extends Error {
@@ -9,6 +12,75 @@ export class OperationError extends Error {
 export class MissionCancelled extends Error {
   constructor() { super("Stopped after the current step. Confirmed applied changes remain recorded; recollect before further writes."); this.name = "MissionCancelled"; }
 }
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const deliveryTargetSchema = z.object({
+  id: z.string().uuid(), orgUrl: z.string().url(), siteUrl: z.string().url(),
+  siteId: z.string().min(1), environment: z.enum(ENVIRONMENTS), dataModel: z.enum(["standard", "enhanced"]),
+}).strict();
+export const externalManifestSchema = z.object({
+  schemaVersion: z.literal(1), kind: z.literal("settings-only-external-handoff"),
+  target: deliveryTargetSchema, planHash: digest, sourceHash: digest, securityHash: digest, snapshotHash: digest,
+  changes: z.array(z.object({
+    settingId: z.string().min(1), name: z.string().regex(/^Webapi\/[_a-zA-Z][_a-zA-Z0-9]*\/fields$/),
+    table: z.string().regex(/^[_a-zA-Z][_a-zA-Z0-9]*$/), before: z.string(),
+    after: z.string().regex(/^[_a-zA-Z][_a-zA-Z0-9]*(,[_a-zA-Z][_a-zA-Z0-9]*)*$/),
+    etag: z.string().optional(),
+    evidence: z.array(z.object({
+      table: z.string(), column: z.string(), file: z.string(), line: z.number(), kind: z.string(), callId: z.string(),
+    }).strict()).min(1),
+  }).strict()).min(1),
+  limitations: z.array(z.string()), artifactDigest: digest,
+}).strict().superRefine((manifest, context) => {
+  const ids = new Set<string>(), names = new Set<string>();
+  for (const change of manifest.changes) {
+    if (ids.has(change.settingId) || names.has(change.name) || change.name !== `Webapi/${change.table}/fields` ||
+      new Set(change.after.split(",")).size !== change.after.split(",").length) {
+      context.addIssue({ code: "custom", message: "Manifest must contain unique exact settings-only targets and explicit columns." });
+    }
+    ids.add(change.settingId); names.add(change.name);
+  }
+});
+export type ExternalManifest = z.infer<typeof externalManifestSchema>;
+export const handoffApprovalInputSchema = z.object({
+  target: deliveryTargetSchema, planHash: digest, artifactDigest: digest,
+  confirmed: z.literal(true), reviewer: z.string().trim().min(1).max(100),
+  note: z.string().trim().min(12).max(2000), expiresAt: z.string().datetime(),
+  productionConfirmation: z.string().optional(),
+}).strict();
+export type HandoffApprovalInput = z.infer<typeof handoffApprovalInputSchema>;
+export const handoffApprovalSchema = z.object({
+  schemaVersion: z.literal(1), id: z.string().uuid(), target: deliveryTargetSchema,
+  planHash: digest, artifactDigest: digest, reviewer: z.string(), note: z.string(),
+  approvedAt: z.string().datetime(), expiresAt: z.string().datetime(),
+  productionConfirmed: z.boolean(), revokedAt: z.string().datetime().optional(),
+}).strict();
+export type HandoffApproval = z.infer<typeof handoffApprovalSchema>;
+export const handoffStateSchema = z.object({
+  manifest: externalManifestSchema, approval: handoffApprovalSchema.optional(),
+  preparedAt: z.string().datetime().optional(),
+}).strict();
+export type HandoffState = z.infer<typeof handoffStateSchema>;
+export const externalDeclarationInputSchema = z.object({
+  declarationId: z.string().uuid(), artifactDigest: digest, planHash: digest,
+  declaredStatus: z.enum(["APPLIED", "PARTIAL", "NOT_APPLIED", "UNKNOWN"]),
+  note: z.string().trim().min(12).max(2000), confirmed: z.literal(true),
+}).strict();
+export type ExternalDeclarationInput = z.infer<typeof externalDeclarationInputSchema>;
+export const externalOutcomeSchema = z.object({
+  schemaVersion: z.literal(1),
+  state: z.enum(["CORROBORATED", "PARTIAL", "CONFLICT", "NOT_APPLIED", "UNKNOWN"]),
+  checkedAt: z.string().datetime(),
+  settings: z.array(z.object({
+    settingId: z.string(), state: z.enum(["MATCHED", "UNCHANGED", "CONFLICT", "UNKNOWN"]),
+  }).strict()),
+}).strict();
+export type ExternalOutcome = z.infer<typeof externalOutcomeSchema>;
+export const externalRecordSchema = z.object({
+  planHash: digest, confirmedAt: z.string(), note: z.string().trim().min(12).max(2000),
+  declaration: externalDeclarationInputSchema.optional(),
+  outcome: externalOutcomeSchema.optional(),
+}).strict();
+export type ExternalRecord = z.infer<typeof externalRecordSchema>;
 export const monitorSchema = z.number().int().min(0).max(1440)
   .refine(value => value === 0 || value >= 15, "Read-only watch intervals must be at least 15 minutes.");
 
@@ -100,6 +172,7 @@ export interface Plan {
   generatedAt: string;
   sourceHash: string;
   securityHash: string;
+  snapshotHash?: string;
   changes: Change[];
   exceptions: Exception[];
   currentGates: Gate[];
@@ -170,7 +243,22 @@ export interface Verification {
   gates: Gate[];
   runtime: RuntimeCheck[];
   complete: boolean;
+  dimensions?: VerificationDimensions;
+  binding?: { schemaVersion: 1; snapshotHash: string; sourceHash: string; planHash: string };
+  invalidatedAt?: string;
+  invalidationReasons?: string[];
 }
+export const sourceManifestEntrySchema = sourceManifestSchema.element;
+export type CockpitScan = Scan;
+const dimensionSchema = z.object({
+  status: z.enum(["PASS", "FAIL", "UNKNOWN", "UNVERIFIED", "UNSUPPORTED", "NOT_APPLICABLE"]),
+  detail: z.string(),
+}).strict();
+export const verificationDimensionsSchema = z.object({
+  schemaVersion: z.literal(1), configuration: dimensionSchema, provenance: dimensionSchema,
+  columnSecurity: dimensionSchema, runtime: dimensionSchema, signOff: dimensionSchema,
+}).strict();
+export type VerificationDimensions = z.infer<typeof verificationDimensionsSchema>;
 export interface Mission {
   id: string;
   mode: "live" | "synthetic";
@@ -182,11 +270,15 @@ export interface Mission {
   events: MissionEvent[];
   inventory?: Inventory;
   model?: ModelInfo;
-  scan?: Scan;
+  scan?: CockpitScan;
   plan?: Plan;
   resolutions: Resolution[];
   applied: { settingId: string; name: string; value: string; at: string }[];
-  external?: { planHash: string; confirmedAt: string; note: string };
+  external?: ExternalRecord;
+  handoff?: HandoffState;
+  exportEvidence?: {
+    schemaVersion: 1; redacted: true; freshness: "RECORDED_ONLY"; integrityScope: string; missingDimensions: string[];
+  };
   verification?: Verification;
   warnings: string[];
   error?: string;
@@ -278,7 +370,8 @@ export const inventorySchema: z.ZodType<Inventory> = z.object({
     id: z.string(), name: z.string(), table: z.string(), roleIds: z.array(z.string()), attributes: z.record(z.string(), jsonSchema),
   })),
   errors: z.array(z.string()),
-});
+  columnSecurity: columnSecuritySchema.optional(),
+}).transform(({ columnSecurity, ...row }) => ({ ...row, ...(columnSecurity !== undefined ? { columnSecurity } : {}) }));
 const callSchema: z.ZodType<CallSite> = z.object({
   id: z.string(), file: z.string(), line: z.number().int().positive(), sourceHash: z.string(),
   status: z.enum(["RESOLVED", "UNRESOLVED"]), method: z.enum(["GET", "POST", "PATCH", "DELETE"]).optional(),
@@ -290,10 +383,14 @@ const callSchema: z.ZodType<CallSite> = z.object({
   ...row, ...(method !== undefined ? { method } : {}), ...(entitySet !== undefined ? { entitySet } : {}),
   ...(url !== undefined ? { url } : {}), ...(apiEvidence !== undefined ? { apiEvidence } : {}),
 }));
-export const scanSchema: z.ZodType<Scan> = z.object({
+export const scanSchema: z.ZodType<CockpitScan> = z.object({
   sourceRoot: z.string(), sourceHash: z.string(), files: z.array(z.object({ path: z.string(), sha256: z.string() })),
   calls: z.array(callSchema), errors: z.array(z.string()),
-});
+  provenance: sourceProvenanceSchema.optional(),
+  manifest: sourceManifestSchema.optional(),
+}).transform(({ provenance, manifest, ...row }) => ({
+  ...row, ...(provenance !== undefined ? { provenance } : {}), ...(manifest !== undefined ? { manifest } : {}),
+}));
 const evidenceSchema = z.object({
   table: z.string(), column: z.string(), file: z.string(), line: z.number(), kind: z.string(), callId: z.string(),
 });
@@ -307,17 +404,23 @@ const exceptionSchema: z.ZodType<Exception> = z.object({
   ...row, ...(callId !== undefined ? { callId } : {}), ...(table !== undefined ? { table } : {}),
 }));
 const planSchema: z.ZodType<Plan> = z.object({
-  hash: z.string(), generatedAt: z.string(), sourceHash: z.string(), securityHash: z.string(),
+  hash: z.string(), generatedAt: z.string(), sourceHash: z.string(), securityHash: z.string(), snapshotHash: z.string().optional(),
   changes: z.array(changeSchema), exceptions: z.array(exceptionSchema), currentGates: z.array(gateSchema),
   proposedGates: z.array(gateSchema), columnEvidence: z.array(evidenceSchema),
-});
+}).transform(({ snapshotHash, ...row }) => ({ ...row, ...(snapshotHash !== undefined ? { snapshotHash } : {}) }));
 const runtimeCheckSchema: z.ZodType<RuntimeCheck> = z.object({
   name: z.string(), profile: z.string(), status: z.enum(["PASS", "FAIL", "UNVERIFIED", "SKIPPED"]), message: z.string(), httpStatus: z.number().optional(),
 }).transform(({ httpStatus, ...row }) => ({ ...row, ...(httpStatus !== undefined ? { httpStatus } : {}) }));
 const verificationSchema: z.ZodType<Verification> = z.object({
   checkedAt: z.string(), scope: z.enum(["synthetic", "read-only", "configured-journeys"]), readBackPassed: z.boolean(), securityUnchanged: z.boolean(),
   gates: z.array(gateSchema), runtime: z.array(runtimeCheckSchema), complete: z.boolean(),
-});
+  dimensions: verificationDimensionsSchema.optional(),
+  binding: z.object({ schemaVersion: z.literal(1), snapshotHash: digest, sourceHash: digest, planHash: digest }).strict().optional(),
+  invalidatedAt: z.string().datetime().optional(), invalidationReasons: z.array(z.string()).optional(),
+}).transform(({ dimensions, binding, invalidatedAt, invalidationReasons, ...row }) => ({
+  ...row, ...(dimensions !== undefined ? { dimensions } : {}), ...(binding !== undefined ? { binding } : {}),
+  ...(invalidatedAt !== undefined ? { invalidatedAt } : {}), ...(invalidationReasons !== undefined ? { invalidationReasons } : {}),
+}));
 export const profileSchema: z.ZodType<RoleProfile> = z.object({
   id: z.string().uuid(), targetId: z.string().uuid(), name: z.string(), roleIds: z.array(z.string()),
   anonymous: z.boolean(), status: z.enum(["CAPTURING", "READY", "ANONYMOUS", "CANCELLED"]), capturedAt: z.string().optional(),
@@ -332,25 +435,33 @@ export const missionSchema: z.ZodType<Mission> = z.object({
     prefix: z.enum(["adx", "mspp"]), settingsSet: z.string(), settingsId: z.string(), nameAttribute: z.string(), valueAttribute: z.string(),
   }).optional(), scan: scanSchema.optional(), plan: planSchema.optional(), resolutions: z.array(resolutionSchema),
   applied: z.array(z.object({ settingId: z.string(), name: z.string(), value: z.string(), at: z.string() })),
-  external: z.object({ planHash: z.string().regex(/^[a-f0-9]{64}$/), confirmedAt: z.string(),
-    note: z.string().trim().min(12).max(2000) }).strict().optional(),
+  external: externalRecordSchema.optional(),
+  handoff: handoffStateSchema.optional(),
+  exportEvidence: z.object({
+    schemaVersion: z.literal(1), redacted: z.literal(true), freshness: z.literal("RECORDED_ONLY"),
+    integrityScope: z.string(), missingDimensions: z.array(z.string()),
+  }).strict().optional(),
   verification: verificationSchema.optional(), warnings: z.array(z.string()), error: z.string().optional(),
   sourceDirectory: z.string().optional(), gitCommit: z.string().nullable(),
 }).transform(value => {
-  const { inventory, model, scan, plan, verification, external, error, sourceDirectory, ...required } = value;
+  const { inventory, model, scan, plan, verification, external, handoff, exportEvidence, error, sourceDirectory, ...required } = value;
   const legacyLiveComplete = value.mode === "live" && (value.status === "VERIFIED" || verification?.complete === true);
-  const scopedVerification = legacyLiveComplete && verification ? {
+  const liveVerification = value.mode === "live" && verification;
+  const scopedVerification = liveVerification ? {
     ...verification, complete: false,
-    runtime: [...verification.runtime, {
+    dimensions: scopedDimensions(value, verification),
+    runtime: [...normalizeReleaseSecurityWarnings(verification.runtime), ...(legacyLiveComplete ? [{
       name: "Historical live verification", profile: "All profiles", status: "UNVERIFIED" as const,
       message: "Earlier live results did not establish deployed-source identity or complete column security coverage.",
-    }],
+    }] : [])],
   } : verification;
   return {
     ...required, ...(legacyLiveComplete && required.status === "VERIFIED" ? { status: "CONFIG_VERIFIED" as const } : {}),
     ...(inventory !== undefined ? { inventory } : {}), ...(model !== undefined ? { model } : {}),
     ...(scan !== undefined ? { scan } : {}), ...(plan !== undefined ? { plan } : {}),
     ...(external !== undefined ? { external } : {}),
+    ...(handoff !== undefined ? { handoff } : {}),
+    ...(exportEvidence !== undefined ? { exportEvidence } : {}),
     ...(scopedVerification !== undefined ? { verification: scopedVerification } : {}), ...(error !== undefined ? { error } : {}),
     ...(sourceDirectory !== undefined ? { sourceDirectory } : {}),
   };

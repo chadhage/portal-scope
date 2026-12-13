@@ -251,6 +251,7 @@ input[type="file"]::file-selector-button {
 .panel-header > div:first-child { flex: 1 1 200px; }
 .panel-header p { color: var(--muted); margin-top: 4px; }
 .panel-body { padding: 20px; }
+.scope-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 24px; margin: 12px 0 0; padding-left: 20px; }
 .grid-two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
 .phases { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 20px 16px; }
 .phase { position: relative; text-align: center; padding: 0 4px; }

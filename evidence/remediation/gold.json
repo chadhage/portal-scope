@@ -1,0 +1,48 @@
+{
+  "owner": "gold",
+  "contractVersion": 1,
+  "acceptance": "Local Done is proposed only; coordinator integration acceptance remains required.",
+  "changedPaths": [
+    "scanner/index.ts",
+    "cockpit/source.ts",
+    "cockpit/provenance.ts",
+    "tests/source-provenance.test.ts",
+    "tests/scanner-corpus.test.ts",
+    "docs/source-support.md",
+    "evidence/remediation/gold.json"
+  ],
+  "finalValidation": [
+    {"command":"npm run typecheck","result":"PASS, exit 0. Earlier run found ImportClause.isTypeOnly typing mismatch; corrected to TypeScript 7 phaseModifier and reran successfully."},
+    {"command":"node --test tests\\source-provenance.test.ts tests\\scanner-corpus.test.ts tests\\inventory-scanner.test.ts","result":"PASS 70/70, exit 0: 54 owned tests and 16 unchanged existing regression tests."},
+    {"command":"$env:TEMP=(Get-Location).Path; $env:TMP=$env:TEMP; node --test --test-name-pattern='source acquisition|source collection' tests\\cockpit.test.ts","result":"PASS 3/3, exit 0; temporary state isolated under gold checkout and cleaned."}
+  ],
+  "integrationRequests": [
+    "Import provenance and observation validators from cockpit/provenance.ts; exact signatures and strict input shapes are documented in docs/source-support.md.",
+    "Derive expected bindings from trusted persisted mission/source/release/behavior state, never from uploaded assertions. Do not expose the reviewedReferences trusted argument as public upload fields.",
+    "Coordinator/Yellow owns provenance/observation persistence and plan-hash freshness binding. Locally matched LINKED is not platform attestation.",
+    "Consider optional SourceManifestEntry[] typing on shared Scan and preserve manifest in reports/persistence; sourceHash already binds manifest even without shared type changes.",
+    "Show acquisition classification and support-matrix guidance through coordinator-owned API/CLI/UI; no automatic download implemented."
+  ],
+  "remainingRisks": [
+    "No authorized live qualification, real site release review, or deployment attestation was performed.",
+    "Declared excluded trees are listed but not recursively fingerprinted; changes inside dependency/build/auth/test/secret directories remain outside source freshness boundary.",
+    "Excluded secret files and oversized files use metadata fingerprints, not adversarial tamper detection. Source reads are not atomic filesystem snapshots.",
+    "Unknown extensions conservatively produce errors, including potentially harmless assets/package metadata. Select dedicated source roots and review omissions.",
+    "Framework/module graph semantics remain unresolved. Generated-source detection is heuristic, not exhaustive.",
+    "Supplemental observations are imported visited-behavior claims, not independently verified captures; legal identifier-shaped secrets still require operator sanitization."
+  ],
+  "cards": [
+    {"id":"G01","status":"Done","evidence":["tests/source-provenance.test.ts G01"],"tests":[{"command":"node --test --test-name-pattern=G01 tests\\source-provenance.test.ts","result":"PASS 1/1","evidence":"tests/source-provenance.test.ts G01"}]},
+    {"id":"G02","status":"Done","evidence":["tests/source-provenance.test.ts G02","tests/cockpit.test.ts source acquisition and collection cases"],"tests":[{"command":"node --test --test-name-pattern=G02 tests\\source-provenance.test.ts","result":"Initial PASS 2/2; reopened to preserve secret-directory exclusion and junction boundaries; final PASS 3/3","evidence":"tests/source-provenance.test.ts G02"},{"command":"$env:TEMP=(Get-Location).Path; $env:TMP=$env:TEMP; node --test --test-name-pattern='source acquisition|source collection' tests\\cockpit.test.ts","result":"PASS 3/3, isolated temp state under gold checkout","evidence":"existing tests/cockpit.test.ts source cases"}]},
+    {"id":"G03","status":"Done","evidence":["tests/source-provenance.test.ts G03"],"tests":[{"command":"node --test --test-name-pattern=G03 tests\\source-provenance.test.ts","result":"PASS 2/2","evidence":"tests/source-provenance.test.ts G03"}]},
+    {"id":"G04","status":"Done","evidence":["tests/scanner-corpus.test.ts G04"],"tests":[{"command":"node --test --test-name-pattern=G04 tests\\scanner-corpus.test.ts","result":"Initial 11/12; corrected corpus expectation to include SDK record primary key; rerun PASS 12/12","evidence":"tests/scanner-corpus.test.ts G04"}]},
+    {"id":"G05","status":"Done","evidence":["tests/scanner-corpus.test.ts G05"],"tests":[{"command":"node --test --test-name-pattern=G05 tests\\scanner-corpus.test.ts","result":"PASS 11/11","evidence":"tests/scanner-corpus.test.ts G05"}]},
+    {"id":"G06","status":"Done","evidence":["tests/scanner-corpus.test.ts G06"],"tests":[{"command":"node --test --test-name-pattern=G06 tests\\scanner-corpus.test.ts","result":"PASS 10/10","evidence":"tests/scanner-corpus.test.ts G06"}]},
+    {"id":"G07","status":"Done","evidence":["tests/scanner-corpus.test.ts G07"],"tests":[{"command":"node --test --test-name-pattern=G07 tests\\scanner-corpus.test.ts","result":"Initial PASS 11/11; support-matrix review added bundle and re-export cases, all 13 G07 cases pass in final 70-test run","evidence":"tests/scanner-corpus.test.ts G07"}]},
+    {"id":"G08","status":"Done","evidence":["tests/source-provenance.test.ts G08"],"tests":[{"command":"node --test --test-name-pattern=G08 tests\\source-provenance.test.ts","result":"PASS 2/2","evidence":"tests/source-provenance.test.ts G08"}]},
+    {"id":"G09","status":"Done","evidence":["docs/source-support.md","tests/source-provenance.test.ts G01/G02/G03/G08","tests/scanner-corpus.test.ts G04-G07"],"tests":[{"command":"node --test tests\\source-provenance.test.ts tests\\scanner-corpus.test.ts tests\\inventory-scanner.test.ts","result":"PASS 70/70. Manually cross-checked documented matrix against labeled corpus; documentation explicitly limits acquisition hints, framework/generated/module coverage, omission boundaries and local linkage.","evidence":"docs/source-support.md; tests/source-provenance.test.ts G01/G02/G03/G08; tests/scanner-corpus.test.ts G04-G07"}]},
+    {"id":"G10","status":"To do","nextAction":"Authorized operator must acquire traditional export and independent target configuration/release evidence; no live access attempted."},
+    {"id":"G11","status":"To do","nextAction":"Authorized operator must link original SPA project, build, deployed asset digests, solution and deployment run independently; no live access attempted."},
+    {"id":"G12","status":"To do","nextAction":"Release owner must review every actual unsupported/no-caller case and supply mappings or retirement evidence; local examples do not qualify real cases."}
+  ]
+}

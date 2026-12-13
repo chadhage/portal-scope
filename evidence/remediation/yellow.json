@@ -1,0 +1,77 @@
+{
+  "owner": "yellow",
+  "contractVersion": 1,
+  "acceptance": "Local Done is proposed only; coordinator integration acceptance and integrated checks remain required. No live qualification claimed.",
+  "validation": [
+    "Repeated after coordinator shared core manifest synchronization: typecheck PASS, owned Node 29/29 PASS, fresh build PASS, mocked browser 4/4 PASS. Shared sourceManifestSchema is reused directly; absent/undefined optional manifest keys are omitted and unsupported dispositions fail validation.",
+    "npm run typecheck: PASS",
+    "node --test tests\\cockpit.test.ts tests\\delivery.test.ts tests\\verification.test.ts: 29/29 PASS",
+    "npm run build: PASS (dependency annotation warnings only)",
+    "node node_modules\\@playwright\\test\\cli.js test --config runtime\\playwright.config.ts 'portal-verification.spec.ts' --output .yellow-playwright-results: 4/4 PASS; in-memory transport only",
+    "All helpers use owned local state and dynamic ports. No tenant sign-in, live endpoints, live writes, existing cockpit port changes, package changes or Git operations."
+  ],
+  "integration": {
+    "files": [
+      "cockpit\\engine.ts", "cockpit\\plan.ts", "cockpit\\runtime.ts", "cockpit\\types.ts",
+      "cockpit\\delivery.ts", "cockpit\\verification.ts", "tests\\cockpit.test.ts",
+      "tests\\delivery.test.ts", "tests\\verification.test.ts", "runtime\\portal-verification.spec.ts",
+      "evidence\\remediation\\yellow.json"
+    ],
+    "engineMethods": [
+      "draftHandoff(id: string): Promise<Mission>",
+      "approveHandoff(id: string, input: HandoffApprovalInput): Promise<Mission>",
+      "revokeHandoff(id: string, approvalId: string): Promise<Mission>",
+      "prepareHandoff(id: string, approvalId: string): Promise<Mission>",
+      "declareExternal(id: string, input: ExternalDeclarationInput): Promise<Mission>",
+      "verify(id: string): Promise<Mission> remains the read-only post-declaration reconciliation operation",
+      "verifyExternal(id: string, hash: string, confirmed: boolean, note: string, productionConfirmation?: string): Promise<Mission> preserved as truthful legacy operator declaration/read-back, not an expiring handoff approval or platform attestation"
+    ],
+    "inputSchemas": {
+      "exports": "Strict browser-safe schemas and inferred types in cockpit/types.ts, re-exported from cockpit/delivery.ts.",
+      "deliveryTargetSchema": "{ id: UUID, orgUrl: URL, siteUrl: URL, siteId: nonempty string, environment: dev|test|uat|preprod|prod, dataModel: standard|enhanced }",
+      "handoffApprovalInputSchema": "{ target: deliveryTargetSchema, planHash: SHA256, artifactDigest: SHA256, confirmed: true, reviewer: trimmed 1..100 chars, note: trimmed 12..2000 chars, expiresAt: ISO datetime, productionConfirmation?: string }",
+      "approvalRules": "Server creates approval ID/time. Expiry must be within next 30 minutes. Production confirmation must equal HANDOFF PROD <siteId>. Revocation and expiry fail locally; no external enforcement is claimed.",
+      "externalDeclarationInputSchema": "{ declarationId: UUID, artifactDigest: SHA256, planHash: SHA256, declaredStatus: APPLIED|PARTIAL|NOT_APPLIED|UNKNOWN, note: trimmed 12..2000 chars, confirmed: true }",
+      "declarationRules": "Requires persisted prepared exact handoff and still-current local approval. Initial actual outcome UNKNOWN; verify(id) recollects read-only. Exact duplicate declaration returns original receipt; differing/replacement declaration rejected; no application retry is scheduled."
+    },
+    "persistence": [
+      "Mission.handoff optional: {manifest: ExternalManifest, approval?: HandoffApproval, preparedAt?: ISO datetime}. Prepared receipt clears before every preflight and on approval/revocation.",
+      "Mission.external retains legacy planHash/confirmedAt/note plus optional declaration and outcome. Outcome states CORROBORATED/PARTIAL/CONFLICT/NOT_APPLIED/UNKNOWN mean settings read-back only; applied[] is never populated by external declaration.",
+      "Plan.snapshotHash optional for legacy compatibility; newly generated plans bind settings including siblings/ETags, metadata and ordered views, normalized security/control sets, source hash, optional provenance and optional source manifest.",
+      "Verification.dimensions schemaVersion 1 separates configuration/provenance/columnSecurity/runtime/signOff; binding, invalidatedAt and invalidationReasons are additive. Legacy live records remain complete=false and missing qualification stays unknown.",
+      "inventorySchema preserves optional v1 columnSecurity; scanSchema preserves optional v1 provenance and browser-safe optional source manifest.",
+      "After coordinator synchronized shared core contract, CockpitScan aliases Scan; scanSchema now directly reuses browser-safe core/qualification.ts sourceManifestSchema.optional() with exact-optional transform. SourceManifestEntry is re-exported from shared qualification; no duplicated manifest shape or Node/source runtime import enters browser schemas."
+    ],
+    "coordinatorActions": [
+      "Wire authenticated mutation API routes to implemented engine methods with exported strict schemas, preserving existing origin/key checks and engine target locking. Do not expose a live writer.",
+      "Use Purple cockpit/security.ts securityHash(inv: Inventory): string by replacing Yellow plan.ts local securityHash implementation with import/re-export at integration; no duplicate live collector was added.",
+      "Merge Gold readSource/sourceUnchanged; strict optional manifest schema already matches Gold's six dispositions and fingerprint SHA256. Integrate coordinator shared core type without importing Node source into UI.",
+      "Keep v1 report top-level format/content/integrity layout. New report metadata is Mission.exportEvidence schemaVersion 1, so existing strict v1 CLI verifier still passes unchanged.",
+      "Run integrated tests and review before accepting proposed local Done; live Y11-Y14 require authorized independent evidence."
+    ],
+    "residualRisks": [
+      "Local approval and revocation do not authorize, enforce, cancel or roll back an external system.",
+      "Fresh read-only preflight cannot eliminate manual TOCTOU or make external changes atomic. Actual application requires fresh post-delivery reconciliation.",
+      "CORROBORATED is exact settings read-back, never release/platform/effective-column-policy/runtime/sign-off qualification. All live complete values remain false.",
+      "Export hash covers redacted content only; nested plan/artifact/source digests reference original private inputs and redacted manifests are not deployable. It is not a signature or current-state attestation.",
+      "Export redacts known structured credentials, query strings, operator notes, local paths and unrelated setting/attribute values; operators must still review any free-text evidence before sharing.",
+      "No live qualification, production mutations, broad upload, permission changes, wildcard rollback or score claim."
+    ]
+  },
+  "cards": [
+    {"id":"Y01","status":"Done","evidence":["node --test --test-name-pattern='no-ETag|writer is disabled' tests\\cockpit.test.ts: 2/2 pass; mock reconciliation without ETag, both direct writer paths disabled; coordinator acceptance pending"]},
+    {"id":"Y02","status":"Done","evidence":["node --test tests\\verification.test.ts: initial cache helper test 1/1 PASS; three cache retries retain mandatory UNVERIFIED warning and mutation attribution","Final owned Node suite 29/29 PASS includes 'engine cache retry retains unverified release/security coverage through reload and export': real engine retry loop exercised via mock Runtime and injected no-wait retry clock; exactly two probes, one mandatory warning, complete=false; coordinator acceptance pending"]},
+    {"id":"Y03","status":"Done","evidence":["node --test --test-name-pattern='plan bindings' tests\\cockpit.test.ts: 1/1 PASS; 'plan bindings preserve optional qualification, normalize sets, and retain ordered views'","Final owned suite 29/29 PASS also covers strict optional Gold source manifest round-trip and material fingerprint binding; optional qualification schemas round-trip, security/release changes invalidate, set reorder stable and view order significant; npm run typecheck PASS; coordinator acceptance pending"]},
+    {"id":"Y04","status":"Done","evidence":["node --test tests\\delivery.test.ts: 1/1 pass; strict settings-only manifest exact target/value/evidence and digest; broad properties/wildcard after/tamper/stale plan rejected; typecheck pass; coordinator acceptance pending"]},
+    {"id":"Y05","status":"Done","evidence":["node --test tests\\delivery.test.ts: initial 2/2 PASS; 'approval is short-lived exact-target plan artifact scoped and revocable' rejects wrong target/plan/artifact, expired/overlong/revoked approval and missing production HANDOFF confirmation","Final owned suite 29/29 PASS includes actual engine draft/approve/revoke/prepare persistence; typecheck PASS; coordinator acceptance pending"]},
+    {"id":"Y06","status":"Done","evidence":["node --test --test-name-pattern='handoff' tests\\delivery.test.ts tests\\cockpit.test.ts: 2/2 pass; fresh sibling drift rejects; views/security/provenance drift rejects; persisted approval and read-only preflight; typecheck pass; coordinator acceptance pending"]},
+    {"id":"Y07","status":"Done","evidence":["node --test --test-name-pattern='external|handoff' tests\\cockpit.test.ts tests\\delivery.test.ts: 6/6 pass; actual engine declaration/persistence/restart/read-only partial reconciliation; unknown on interrupted recovery, idempotent exact duplicate, replacement rejected, zero writes; typecheck pass; coordinator acceptance pending"]},
+    {"id":"Y08","status":"Done","evidence":["node --test tests\\verification.test.ts: initial 2/2 PASS; 'configuration PASS cannot collapse unknown legacy security release runtime or sign-off dimensions'","node --test --test-name-pattern='synthetic missions|no-ETag' tests\\cockpit.test.ts: 2/2 PASS; legacy missing dimensions downgrade, imported PASS/LINKED never attest platform and live complete=false; typecheck PASS; coordinator acceptance pending"]},
+    {"id":"Y09","status":"Done","evidence":["typecheck pass; verification Node tests 3/3; fresh npm run build pass after browser-safe schema split; targeted portal-verification.spec.ts 4/4 pass using in-memory route transport, including two shared-route callers and generic/expired denials; initial build exposed and fixed Node import in browser schema path; coordinator acceptance pending"]},
+    {"id":"Y10","status":"Done","evidence":["node --test --test-name-pattern='fresh metadata|v1 export|synthetic missions' tests\\cockpit.test.ts: 3/3 PASS after correcting URL/path redaction and nested attribute handling","'fresh metadata drift invalidates prior runtime claims even when approved values still match' proves registered-target and fresh metadata drift invalidate old probes despite matched setting values","'v1 export redacts secrets local paths unrelated values and declares integrity scope' covers nested credentials, unrelated setting values, URL/query credentials, paths, source roots, original object preservation and existing CLI v1 integrity verification","Final npm run typecheck PASS; node --test tests\\cockpit.test.ts tests\\delivery.test.ts tests\\verification.test.ts 29/29 PASS; fresh npm run build PASS; targeted mocked browser suite 4/4 PASS; coordinator acceptance pending"]},
+    {"id":"Y11","status":"To do","nextAction":"Authorized isolated nonproduction standard-site pilot must apply exact reviewed settings and rehearse conflict, partial and explicit-config recovery without wildcard rollback."},
+    {"id":"Y12","status":"To do","nextAction":"Authorized enhanced/SPA pilot must independently verify approved managed artifact, dependencies, effective layers and exact read-back."},
+    {"id":"Y13","status":"To do","nextAction":"Authorized isolated nonproduction pilot must corroborate identities and execute release-bound role/record/column/behavior CRUD allow/deny matrix."},
+    {"id":"Y14","status":"To do","nextAction":"Authorized production operator must reconcile actual approved release read-only and link separately approved nonproduction mutation evidence."}
+  ]
+}

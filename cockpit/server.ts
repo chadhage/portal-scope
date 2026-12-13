@@ -11,8 +11,12 @@ import { Engine, evidenceFor, OperationError, syntheticSource } from "./engine.t
 import { capabilities, sha256, toolPath } from "./source.ts";
 import { discoverSites } from "./collect.ts";
 import { Store, defaultDataDirectory } from "./store.ts";
-import { journeySchema, monitorSchema, redact, resolutionSchema, summarize, targetInputSchema } from "./types.ts";
+import {
+  externalDeclarationInputSchema, handoffApprovalInputSchema, journeySchema, monitorSchema,
+  redact, resolutionSchema, summarize, targetInputSchema,
+} from "./types.ts";
 import type { Capability, Target } from "./types.ts";
+import { administrativeInventoryInputSchema, assessmentView, registeredAssessmentInput } from "./register.ts";
 
 const uuid = z.string().uuid();
 const lockSchema = z.object({ pid: z.number().int().positive(), nonce: uuid });
@@ -170,15 +174,44 @@ export async function startCockpit(options: ServerOptions) {
         if (process.env.COCKPIT_DEV === "1") allowedOrigins.push("http://127.0.0.1:5173", "http://localhost:5173");
         if (request.headers.origin && !allowedOrigins.includes(request.headers.origin)) throw new OperationError("Cross-origin cockpit requests are forbidden.", 403);
         if (path === "/api/instance" && request.method === "GET") return json(response, 200, { nonce: instance.nonce });
-        if (path === "/api/state" && request.method === "GET") return json(response, 200, {
-          targets: await store.targets(), missions: (await store.missions()).slice(0, 50).map(summarize),
-          profiles: await store.profiles(), journeys: await store.journeys(),
-          capabilities: [...tools, await engine.runtime.capability()],
-        });
+        if (path === "/api/state" && request.method === "GET") {
+          const history = z.enum(["all"]).optional().parse(url.searchParams.get("history") ?? undefined);
+          const missions = await store.missions();
+          return json(response, 200, {
+            targets: await store.targets(), missions: (history === "all" ? missions : missions.slice(0, 50)).map(summarize),
+            profiles: await store.profiles(), journeys: await store.journeys(),
+            capabilities: [...tools, await engine.runtime.capability()],
+          });
+        }
         if (path === "/api/sites" && request.method === "POST") {
           const input = z.object({ orgUrl: targetInputSchema.shape.orgUrl, credential: targetInputSchema.shape.credential,
             tenantId: targetInputSchema.shape.tenantId }).strict().parse(await body(request));
           return json(response, 200, await discoverSites(input));
+        }
+        if (path === "/api/administrative-inventories" && request.method === "GET") {
+          return json(response, 200, { records: await store.administrativeInventories(),
+            notice: "Operator-supplied administrative snapshots are not independently authenticated and do not establish environment sign-off." });
+        }
+        if (path === "/api/administrative-inventories" && request.method === "POST") {
+          const manifest = administrativeInventoryInputSchema.parse(await body(request));
+          const record = { id: randomUUID(), receivedAt: new Date().toISOString(),
+            independentVerification: "UNVERIFIED" as const, manifest };
+          await store.saveAdministrativeInventory(record);
+          return json(response, 201, record);
+        }
+        if (path === "/api/environment-assessments" && request.method === "GET") {
+          return json(response, 200, { records: (await store.environmentAssessments()).map(assessmentView) });
+        }
+        if (path === "/api/environment-assessments" && request.method === "POST") {
+          const input = z.object({ administrativeInventoryId: uuid }).strict().parse(await body(request));
+          const administrative = (await store.administrativeInventories()).find(record => record.id === input.administrativeInventoryId);
+          if (!administrative) throw new OperationError("Administrative inventory snapshot not found.", 404);
+          const record = {
+            id: randomUUID(), createdAt: new Date().toISOString(), administrativeInventoryId: administrative.id,
+            ...registeredAssessmentInput(administrative, await store.targets(), await store.missions()),
+          };
+          await store.saveEnvironmentAssessment(record);
+          return json(response, 201, assessmentView(record));
         }
         if (path === "/api/auth/login" && request.method === "POST") {
           const input = z.object({ confirmed: z.literal(true), tenantId: uuid.optional() }).strict().parse(await body(request));
@@ -233,6 +266,23 @@ export async function startCockpit(options: ServerOptions) {
           if (sha256(source) !== entry.sha256) throw new OperationError("The source file changed. Recollect before reviewing.");
           const firstLine = Math.max(1, line - 5);
           return json(response, 200, { file: entry.path, hash: entry.sha256, firstLine, text: source.split("\n").slice(firstLine - 1, line + 8).join("\n") });
+        }
+        const handoff = /^\/api\/missions\/([a-f0-9-]+)\/handoff\/(draft|approve|revoke|prepare|declare)$/.exec(path);
+        if (handoff && request.method === "POST") {
+          const id = uuid.parse(handoff[1]);
+          if (handoff[2] === "draft") {
+            z.object({ confirmed: z.literal(true) }).strict().parse(await body(request));
+            return json(response, 200, await engine.draftHandoff(id));
+          }
+          if (handoff[2] === "approve") {
+            return json(response, 200, await engine.approveHandoff(id, handoffApprovalInputSchema.parse(await body(request))));
+          }
+          if (handoff[2] === "declare") {
+            return json(response, 200, await engine.declareExternal(id, externalDeclarationInputSchema.parse(await body(request))));
+          }
+          const input = z.object({ approvalId: uuid, confirmed: z.literal(true) }).strict().parse(await body(request));
+          return json(response, 200, handoff[2] === "revoke" ?
+            await engine.revokeHandoff(id, input.approvalId) : await engine.prepareHandoff(id, input.approvalId));
         }
         match = /^\/api\/missions\/([a-f0-9-]+)\/(approve|resolve|verify|external-verify|evidence|cancel)$/.exec(path);
         if (match) {

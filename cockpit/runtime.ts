@@ -33,6 +33,14 @@ const storageSchema = z.object({
   })),
   origins: z.array(z.object({ origin: z.string().url(), localStorage: z.array(z.object({ name: z.string(), value: z.string() })) })),
 });
+export function columnDenialStatus(status: number, message: string, column: string): RuntimeCheck["status"] {
+  if (status >= 200 && status < 300) return "FAIL";
+  if (![400, 403].includes(status) || /expired|csrf|token|sign.?in|log.?in|authentication|session/i.test(message)) return "UNVERIFIED";
+  const field = /column|attribute|field/i.test(message);
+  const policy = /not (?:enabled|allowed|permitted)|access (?:is )?denied|permission.{0,30}denied/i.test(message);
+  const bound = /web\s*api/i.test(message) || message.toLowerCase().includes(column.toLowerCase());
+  return field && policy && bound ? "PASS" : "UNVERIFIED";
+}
 export class Runtime {
   readonly store: Store;
   private captures = new Map<string, { browser: Browser; context: BrowserContext; target: Target }>();
@@ -283,7 +291,7 @@ export class Runtime {
             name: `GET ${call.entitySet ?? "request"} [call:${profile.id}:${call.id}]`, profile: profile.name, httpStatus: probe.status,
             status: expectedAccess ? (!ok || !probe.valid || (probe.count > 0 && (missingFields.length > 0 || wrongPaths.length > 0)) ? "FAIL" :
               probe.count === 0 || absentRelated.length > 0 ? "UNVERIFIED" : "PASS") :
-              [401, 403].includes(probe.status) ? "PASS" : "FAIL",
+              [401, 403].includes(probe.status) ? "UNVERIFIED" : "FAIL",
             message: expectedAccess ? (!ok ? redact(probe.error || "Required request was denied.") :
               !probe.valid ? "The API returned an invalid record/collection shape." :
                 probe.count === 0 ? "No records returned; response shape remains unverified." :
@@ -291,7 +299,7 @@ export class Runtime {
                   wrongPaths.length ? `Required nested response paths are absent: ${wrongPaths.join(", ")}.` :
                     absentRelated.length ? "Related records are empty/null; nested projection remains unverified." :
                   `Request succeeded; ${probe.fields.length} response properties observed without storing record values.`) :
-              [401, 403].includes(probe.status) ? "Access was denied as expected for the declared profile." : "Access did not match the declared role/permission expectation.",
+              [401, 403].includes(probe.status) ? "Denial observed, but an expired session or uncorroborated identity cannot establish the expected role policy." : "Access did not match the declared role/permission expectation.",
           });
           if (ok && table && expectedAccess) {
             const excluded = table.attributes.find(column => column !== table.primaryId && !allowedColumns(inv, table.logicalName).has(column));
@@ -310,8 +318,10 @@ export class Runtime {
               }, negative.href);
               checks.push({
                 name: `Excluded column: ${excluded} [excluded:${profile.id}:${call.id}]`, profile: profile.name, httpStatus: denial.status,
-                status: denial.status >= 400 && denial.status < 500 && /column|attribute|field|permission|enabled|web api/i.test(denial.message) ? "PASS" : "FAIL",
-                message: denial.status < 400 ? "An excluded column request unexpectedly succeeded." : redact(denial.message || "No explicit column-denial evidence returned."),
+                status: columnDenialStatus(denial.status, denial.message, excluded),
+                message: denial.status < 400 ? "An excluded column request unexpectedly succeeded." :
+                  columnDenialStatus(denial.status, denial.message, excluded) === "PASS" ? redact(denial.message) :
+                    "Column-policy denial remains unverified: " + redact(denial.message || "No explicit column-denial evidence returned."),
               });
             }
           }

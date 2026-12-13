@@ -15,6 +15,13 @@ const unsupportedExtensions = new Set([".vue", ".svelte", ".astro", ".mdx"]);
 const excluded = new Set(["node_modules", ".git", "dist", "build", "coverage", ".auth", ".cockpit", "tests", "__tests__", "test-results", "playwright-report"]);
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+export interface SourceManifestEntry {
+  path: string;
+  disposition: "analyzed" | "unsupported" | "excluded-file" | "excluded-tree" | "oversized" | "symlink";
+  fingerprint: string;
+}
+export interface SourceScan extends Scan { manifest: SourceManifestEntry[] }
+
 export async function toolPath(name: "pac" | "az"): Promise<string | undefined> {
   if (name === "pac" && process.env.PAC_PATH) {
     const path = resolve(process.env.PAC_PATH);
@@ -38,7 +45,7 @@ export async function capabilities(): Promise<Capability[]> {
   const paths = await Promise.all([toolPath("az"), toolPath("pac")]);
   return [
     { name: "Azure CLI", available: !!paths[0], detail: paths[0] ?? "Install Azure CLI and sign in once with az login." },
-    { name: "Power Platform CLI", available: !!paths[1], detail: paths[1] ?? "Install and authenticate PAC for automatic source download, or select local site source." },
+    { name: "Power Platform CLI", available: !!paths[1], detail: paths[1] ?? "Independently acquire the appropriate traditional export or original SPA project; automatic source download is disabled." },
   ];
 }
 
@@ -46,35 +53,59 @@ export async function downloadSource(_target: Target, _model: "standard" | "enha
   throw new Error("Automatic source download is disabled: traditional and SPA acquisition require different workflows. Select independently acquired local source.");
 }
 
-export async function readSource(directory: string, tables: Table[], checkStop: () => void = () => {}): Promise<Scan> {
+export async function readSource(directory: string, tables: Table[], checkStop: () => void = () => {}): Promise<SourceScan> {
   const root = await realpath(resolve(directory));
   if (root === parse(root).root || root === resolve(homedir()) || !(await stat(root)).isDirectory()) {
     throw new Error("Select a dedicated website source directory, not a drive or home directory.");
   }
-  const scan: Scan = { sourceRoot: root, sourceHash: "", files: [], calls: [], errors: [] };
+  const scan: SourceScan = { sourceRoot: root, sourceHash: "", files: [], calls: [], errors: [], manifest: [] };
   let totalBytes = 0;
+  function record(path: string, disposition: SourceManifestEntry["disposition"], fingerprint: string): void {
+    if (scan.manifest.length >= 10000) throw new Error("Source exceeds 10,000 manifest entries; select a narrower website directory.");
+    scan.manifest.push({ path, disposition, fingerprint });
+  }
   async function walk(folder: string): Promise<void> {
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       checkStop();
       const filename = join(folder, entry.name);
       const path = relative(root, filename);
-      if (excluded.has(entry.name) || entry.name.startsWith(".env") || /\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
-      if (entry.isSymbolicLink()) { scan.errors.push(`Symlink not followed: ${path}`); continue; }
+      // Declared boundaries include dependency junctions and secret directories.
+      if ((entry.isDirectory() || entry.isSymbolicLink()) &&
+          (excluded.has(entry.name) || entry.name.startsWith(".env"))) {
+        record(path, "excluded-tree", sha256("outside-source-boundary"));
+        continue;
+      }
+      if (entry.isSymbolicLink()) {
+        record(path, "symlink", sha256("not-followed"));
+        scan.errors.push(`Symlink not followed: ${path}`);
+        continue;
+      }
       if (entry.isDirectory()) { await walk(filename); continue; }
       if (!entry.isFile()) continue;
+      const info = await stat(filename);
+      if (entry.name.startsWith(".env") || /\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) {
+        record(path, "excluded-file", sha256(JSON.stringify([info.size, info.mtimeMs, info.ctimeMs])));
+        continue;
+      }
       const extension = extname(filename).toLowerCase();
-      if (unsupportedExtensions.has(extension)) {
+      if (scan.files.length >= 5000) throw new Error("Source exceeds 5,000 files; select a narrower website directory.");
+      const size = info.size;
+      if (size > 5 * 1024 * 1024) {
+        record(path, "oversized", sha256(JSON.stringify([size, info.mtimeMs, info.ctimeMs])));
+        scan.errors.push(`Source file exceeds 5 MB: ${path}`);
+        continue;
+      }
+      totalBytes += size;
+      if (totalBytes > 100 * 1024 * 1024) throw new Error("Source exceeds 100 MB; select a narrower website directory.");
+      const bytes = await readFile(filename);
+      const hash = createHash("sha256").update(bytes).digest("hex");
+      if (!extensions.has(extension) || unsupportedExtensions.has(extension)) {
+        record(path, "unsupported", hash);
         scan.errors.push(`Unsupported source file requires review: ${path}`);
         continue;
       }
-      if (!extensions.has(extension)) continue;
-      if (scan.files.length >= 5000) throw new Error("Source exceeds 5,000 files; select a narrower website directory.");
-      const size = (await stat(filename)).size;
-      if (size > 5 * 1024 * 1024) { scan.errors.push(`Source file exceeds 5 MB: ${path}`); continue; }
-      totalBytes += size;
-      if (totalBytes > 100 * 1024 * 1024) throw new Error("Source exceeds 100 MB; select a narrower website directory.");
-      const source = await readFile(filename, "utf8");
-      const hash = sha256(source);
+      record(path, "analyzed", hash);
+      const source = bytes.toString("utf8");
       scan.files.push({ path, sha256: hash });
       if ([".yaml", ".yml"].includes(extname(filename).toLowerCase())) {
         const document = parseDocument(source);
@@ -103,7 +134,8 @@ export async function readSource(directory: string, tables: Table[], checkStop: 
   }
   await walk(root);
   scan.files.sort((a, b) => a.path.localeCompare(b.path));
-  scan.sourceHash = sha256(JSON.stringify(scan.files));
+  scan.manifest.sort((a, b) => a.path.localeCompare(b.path));
+  scan.sourceHash = sha256(JSON.stringify(scan.manifest));
   return scan;
 }
 

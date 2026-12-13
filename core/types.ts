@@ -1,3 +1,5 @@
+import type { ColumnSecuritySnapshot, SourceManifestEntry, SourceProvenance } from "./qualification.ts";
+
 export const ENVIRONMENTS = ["dev", "test", "uat", "preprod", "prod"] as const;
 export type Environment = typeof ENVIRONMENTS[number];
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -47,6 +49,7 @@ export interface Inventory {
   tables: Table[];
   roles: WebRole[];
   permissions: Permission[];
+  columnSecurity?: ColumnSecuritySnapshot;
   errors: string[];
 }
 export type ColumnUseKind = "select" | "filter" | "orderby" | "expand" | "payload" | "response";
@@ -69,6 +72,8 @@ export interface CallSite {
 export interface Scan {
   sourceRoot: string;
   sourceHash: string;
+  provenance?: SourceProvenance;
+  manifest?: SourceManifestEntry[];
   files: { path: string; sha256: string }[];
   calls: CallSite[];
   errors: string[];

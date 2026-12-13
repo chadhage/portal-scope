@@ -1,16 +1,16 @@
 import { test, expect } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { runningCockpit, startCockpit } from "../cockpit/server.ts";
 import { calculateBuildId } from "../cockpit/vite.config.ts";
-import { missionSchema } from "../cockpit/types.ts";
+import { missionSchema, summarize } from "../cockpit/types.ts";
 import type { Mission } from "../cockpit/types.ts";
 
 let cockpit: Awaited<ReturnType<typeof startCockpit>>;
 let directory = "";
 test.beforeAll(async () => {
-  directory = await mkdtemp(join(tmpdir(), "power-pages-cockpit-ui-"));
+  directory = await mkdtemp(resolve(".cyan-cockpit-ui-"));
   cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] });
 });
 test.afterAll(async () => {
@@ -167,6 +167,11 @@ test("live plans expose declaration and reconciliation, not live approval", asyn
   await page.getByRole("row").filter({ hasText: live.id.slice(0, 8) }).getByRole("button", { name: "Open", exact: false }).click();
   await page.getByRole("button", { name: "View manual batch", exact: true }).click();
   await expect(page.getByText("This declaration is not approval or proof of application.", { exact: false })).toBeVisible();
+  const handoff = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Manual handoff & recovery", exact: true }) });
+  await expect(handoff).toContainText("Direct live settings writes remain disabled");
+  await expect(handoff).toContainText("Manual delivery is not atomic");
+  await expect(handoff).toContainText("Do not declare the whole batch applied, retry automatically, or restore wildcard values");
+  await expect(handoff).toContainText("Only that an operator made a statement");
   await expect(page.getByRole("button", { name: "Review batch", exact: true })).toHaveCount(0);
   const request = page.waitForRequest(request => request.url().endsWith("/external-verify") && request.method() === "POST");
   await page.route("**/external-verify", route => route.fulfill({ status: 202, json: live }));
@@ -193,4 +198,119 @@ test("desktop and mobile views fit without horizontal document overflow", async 
   expect(overflow).toBe(false);
   await page.getByRole("button", { name: "Lock cockpit", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Unlock your local cockpit", exact: true })).toBeVisible();
+});
+
+test("legacy live CONFIG_VERIFIED never collapses missing release, column controls and runtime into approval", async ({ page }) => {
+  const planned = await synthetic();
+  const live: Mission = { ...planned, mode: "live", status: "CONFIG_VERIFIED",
+    verification: { checkedAt: new Date().toISOString(), scope: "read-only", readBackPassed: true,
+      securityUnchanged: true, gates: [], complete: true, runtime: [
+        { name: "Mock GET", profile: "declared role", status: "PASS", message: "Local fixture only" },
+        { name: "Mock deny", profile: "declared role", status: "SKIPPED", message: "No isolated data" },
+      ] } };
+  await cockpit.store.saveMission(live);
+  await page.goto(`${cockpit.origin}/#key=${cockpit.accessKey}`);
+  await page.getByRole("button", { name: "Mission history", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: live.id.slice(0, 8) }).getByRole("button", { name: "Open", exact: false }).click();
+  const dimensions = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Verification dimensions", exact: true }) });
+  await expect(dimensions).toContainText("CONFIG_VERIFIED means scoped configuration checks only");
+  await expect(dimensions).toContainText("MATCH / SCOPED");
+  await expect(dimensions).toContainText("no release-bound provenance");
+  await expect(dimensions).toContainText("UNKNOWN / legacy snapshot absent");
+  await expect(dimensions).toContainText("1/4 recorded checks passed; 0 failed; 3 skipped/unverified");
+  await expect(dimensions).toContainText("Production remains NO-GO");
+  await expect(dimensions.getByText("UNVERIFIED", { exact: true })).toHaveCount(3);
+  const linked: Mission = { ...live, inventory: { ...live.inventory!, columnSecurity: { contractVersion: 1,
+    authorizationModel: "power-pages", status: "PASS", collectedAt: new Date().toISOString(),
+    evidenceReferences: ["fixture only"], controls: [], reasons: [] } },
+    scan: { ...live.scan!, provenance: { contractVersion: 1, acquisition: "operator-local", status: "LINKED",
+      sourceHash: live.scan!.sourceHash, orgUrl: live.target.orgUrl, siteId: live.target.siteId,
+      releaseId: "mock-release", artifactHash: "a".repeat(64), buildId: "mock-build",
+      evidenceReferences: ["fixture only"], recordedAt: new Date().toISOString() } } };
+  await page.route(`**/api/missions/${live.id}`, route => route.fulfill({ json: linked }));
+  await expect(dimensions).toContainText("LINKED / INTAKE ONLY", { timeout: 10000 });
+  await expect(dimensions).toContainText("Column-control collection: PASS");
+  await expect(dimensions).toContainText("independent coverage is UNVERIFIED");
+  await expect(dimensions).toContainText("Production remains NO-GO");
+});
+
+test("registered-only denominators retain missing, failed and unsupported scope without discovery claims", async ({ page }) => {
+  const planned = await synthetic();
+  const first = { ...planned.target, id: "10000000-0000-4000-8000-000000000001", name: "Register failed fixture",
+    orgUrl: "https://register-fixture.crm.dynamics.com", siteUrl: "https://register-fixture.powerappsportals.com",
+    siteId: "20000000-0000-4000-8000-000000000001", sourcePath: resolve("fixtures") };
+  const missing = { ...first, id: "10000000-0000-4000-8000-000000000002", name: "Register missing fixture" };
+  await cockpit.store.saveTarget(first);
+  await cockpit.store.saveTarget(missing);
+  const live: Mission = { ...planned, mode: "live", status: "FAILED", target: first,
+    inventory: { ...planned.inventory!, columnSecurity: { contractVersion: 1, authorizationModel: "unknown",
+      status: "UNSUPPORTED", collectedAt: new Date().toISOString(), evidenceReferences: [], controls: [], reasons: ["Mock unsupported model"] } } };
+  await cockpit.store.saveMission(live);
+  await page.route(`**/api/missions/${live.id}`, route => route.fulfill({ json: live }));
+  await page.goto(`${cockpit.origin}/#key=${cockpit.accessKey}`);
+  const register = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Registered-target environment register", exact: true }) });
+  await expect(register).toContainText("2 registered targets");
+  await expect(register).toContainText("Missing/unavailable stored analysis: 1/2");
+  await expect(register).toContainText("Failed/cancelled latest stored run: 1/2");
+  await expect(register).toContainText("all stored mission summaries via /api/state?history=all");
+  await expect(register).toContainText("Unsupported column controls (known): 0/2; detail unknown: 2/2");
+  await expect(register).toContainText("Independent sign-off unverified: 2/2");
+  await expect(register).toContainText("not independent administrative discovery");
+  await register.getByRole("button", { name: "Inspect latest evidence" }).click();
+  await expect(register).toContainText("Unsupported column controls (known): 1/2; detail unknown: 1/2");
+  await expect(register).toContainText("Column controls: UNSUPPORTED");
+});
+
+async function tabTo(page: Page, control: Locator): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await page.keyboard.press("Tab");
+    if (await control.evaluate(element => element === document.activeElement)) return;
+  }
+  await expect(control, "Critical control must be reachable by keyboard").toBeFocused();
+}
+
+test("keyboard users can inspect registered scope and submit only a mock external declaration at desktop and mobile widths", async ({ page }) => {
+  const planned = await synthetic();
+  const live: Mission = { ...planned, mode: "live", status: "READY" };
+  await page.route("**/api/state?history=all", route => route.fulfill({ json: {
+    targets: [live.target], missions: [summarize(live)], profiles: [], journeys: [], capabilities: [],
+  } }));
+  await page.route(`**/api/missions/${live.id}`, route => route.fulfill({ json: live }));
+  await page.route("**/external-verify", route => route.fulfill({ status: 202, json: live }));
+  const posts: string[] = [];
+  page.on("request", request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${cockpit.origin}/?keyboard=${width}#key=${cockpit.accessKey}`);
+    const inspect = page.getByRole("button", { name: "Inspect latest evidence", exact: true });
+    await expect(inspect).toBeVisible();
+    await tabTo(page, inspect);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Verification dimensions", exact: true })).toBeVisible();
+    await expect(page.getByText("CONFIG_VERIFIED means scoped configuration checks only", { exact: false })).toBeVisible();
+    const plans = page.getByRole("navigation", { name: "Operations" }).getByRole("button", { name: "Change plans", exact: true });
+    await tabTo(page, plans);
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { name: "Manual handoff & recovery", exact: true })).toBeVisible();
+    const note = page.getByLabel("External application description");
+    await tabTo(page, note);
+    await page.keyboard.type("Mock-only keyboard declaration, not tenant application evidence.");
+    await page.keyboard.press("Tab");
+    const confirmed = page.getByRole("checkbox", { name: /I declare this exact plan/ });
+    await expect(confirmed).toBeFocused();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    const submit = page.getByRole("button", { name: "Record declaration & verify" });
+    await expect(submit).toBeFocused();
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    const request = page.waitForRequest(request => request.url().endsWith("/external-verify") && request.method() === "POST");
+    await page.keyboard.press("Enter");
+    expect((await request).postDataJSON()).toMatchObject({ planHash: live.plan!.hash, confirmed: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    const submitBox = await submit.boundingBox();
+    const noticeBox = await page.locator(".app-frame > .site-disclaimer").boundingBox();
+    expect(submitBox && noticeBox && submitBox.y + submitBox.height <= noticeBox.y + 1).toBe(true);
+    await expect(page.getByRole("button", { name: "Review batch", exact: true })).toHaveCount(0);
+  }
+  expect(posts).toEqual([`/api/missions/${live.id}/external-verify`, `/api/missions/${live.id}/external-verify`]);
 });

@@ -1,0 +1,69 @@
+name: Local release validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-validation:
+    name: Windows / Node 24 / isolated Chromium
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: "true"
+      PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report
+      PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results\junit.xml
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use supported stable Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install locked dependencies
+        run: |
+          npm ci 2>&1 | Tee-Object -FilePath validation-install.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Typecheck
+        run: |
+          npm run typecheck 2>&1 | Tee-Object -FilePath validation-typecheck.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Node suite (synthetic and mocked only)
+        run: |
+          npm test 2>&1 | Tee-Object -FilePath validation-node.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fresh application build
+        run: |
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+          npm run build 2>&1 | Tee-Object -FilePath validation-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install Chromium for this runner
+        run: |
+          npm run browsers:install 2>&1 | Tee-Object -FilePath validation-browser-install.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Isolated Playwright suite
+        run: |
+          npm run runtime -- --reporter=list,html,junit 2>&1 | Tee-Object -FilePath validation-browser.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain local validation evidence (not live qualification)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            validation-*.log
+            test-results
+            playwright-report

@@ -8,6 +8,9 @@ import { Store, defaultDataDirectory } from "./cockpit/store.ts";
 import { runningCockpit, startCockpit } from "./cockpit/server.ts";
 import { sha256 } from "./cockpit/source.ts";
 import { missionSchema, redact } from "./cockpit/types.ts";
+import {
+  observationBindingSchema, sourceBindingSchema, validateSourceProvenance, validateSupplementalObservation,
+} from "./cockpit/provenance.ts";
 
 async function openBrowser(launchUrl: string): Promise<void> {
   if (process.platform !== "win32") {
@@ -70,6 +73,22 @@ async function main(): Promise<void> {
     if (verified.status !== "VERIFIED") process.exitCode = 1;
     return;
   }
+  if (command === "provenance-check" || command === "observation-check") {
+    if (args.length !== 2) throw new Error(`Usage: npm run kit -- ${command} <expected-binding.json> <candidate.json>`);
+    const expected: unknown = JSON.parse(await readFile(resolve(args[0]!), "utf8"));
+    const candidate: unknown = JSON.parse(await readFile(resolve(args[1]!), "utf8"));
+    if (command === "provenance-check") {
+      const result = validateSourceProvenance(candidate, sourceBindingSchema.parse(expected));
+      console.log(JSON.stringify({ format: "portalscope/provenance-intake/v1", result: result ?? null,
+        notice: "Expected binding is caller-supplied. This is local declaration validation, not deployed-release proof, approval, or platform attestation." }, null, 2));
+      if (!result || result.status === "MISMATCH") process.exitCode = 1;
+    } else {
+      const result = validateSupplementalObservation(candidate, observationBindingSchema.parse(expected));
+      console.log(JSON.stringify({ format: "portalscope/observation-intake/v1", result,
+        notice: "Expected behavior binding is caller-supplied. Supplemental observations do not resolve static unknowns or prove unvisited branches." }, null, 2));
+    }
+    return;
+  }
   if (command === "verify") {
     if (args.length !== 1) throw new Error("Usage: npm run verify-evidence -- <downloaded-evidence.json>");
     const report = z.object({
@@ -83,6 +102,6 @@ async function main(): Promise<void> {
       notice: "This verifies file integrity only, not the current environment or an independent deployment attestation." }, null, 2));
     return;
   }
-  throw new Error("Usage: npm run kit -- <serve|open|demo|verify>");
+  throw new Error("Usage: npm run kit -- <serve|open|demo|verify|provenance-check|observation-check>");
 }
 await main().catch((error: unknown) => { console.error(redact(error instanceof Error ? error.message : String(error))); process.exitCode = 1; });

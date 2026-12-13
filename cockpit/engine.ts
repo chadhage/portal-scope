@@ -6,11 +6,15 @@ import { scanText } from "../scanner/index.ts";
 import type { Inventory, Scan } from "../core/types.ts";
 import type { TokenSource } from "../inventory/client.ts";
 import { collect, credentialFor } from "./collect.ts";
-import { audit, makePlan, reviewCalls, securityHash } from "./plan.ts";
+import { audit, makePlan, relevantSnapshotHash, reviewCalls, securityHash } from "./plan.ts";
 import { downloadSource, gitCommit, readSource, sha256, sourceUnchanged } from "./source.ts";
 import { Store } from "./store.ts";
 import { Runtime } from "./runtime.ts";
-import { MissionCancelled, OperationError, redact, resolutionSchema } from "./types.ts";
+import { mergeCacheRetry, redactEvidence, releaseSecurityWarning, scopedDimensions } from "./verification.ts";
+import { assertHandoffApproval, assertHandoffSnapshot, createExternalManifest, createHandoffApproval,
+  externalDeclarationInputSchema, reconcileExternal } from "./delivery.ts";
+import type { ExternalDeclarationInput, HandoffApprovalInput } from "./delivery.ts";
+import { MissionCancelled, OperationError, missionSchema, redact, resolutionSchema } from "./types.ts";
 import type { Mission, Phase, ResolutionInput, RuntimeCheck, Target } from "./types.ts";
 
 export { OperationError } from "./types.ts";
@@ -29,8 +33,13 @@ export class Engine {
   private controllers = new Map<string, AbortController>();
   private fetcher: typeof fetch;
   private credential: TokenSource | undefined;
-  constructor(store: Store, runtime = new Runtime(store), transport?: { fetcher?: typeof fetch; credential?: TokenSource }) {
+  private cacheRetryDelay: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  constructor(store: Store, runtime = new Runtime(store), transport?: {
+    fetcher?: typeof fetch; credential?: TokenSource;
+    cacheRetryDelay?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  }) {
     this.store = store; this.runtime = runtime; this.fetcher = transport?.fetcher ?? fetch; this.credential = transport?.credential;
+    this.cacheRetryDelay = transport?.cacheRetryDelay ?? ((milliseconds, signal) => delay(milliseconds, undefined, { signal }));
   }
   private checkStop(mission: Mission): void {
     if (this.controllers.get(mission.id)?.signal.aborted) throw new MissionCancelled();
@@ -55,6 +64,8 @@ export class Engine {
     for (const mission of await this.store.missions()) if (active.has(mission.status)) {
       mission.status = "FAILED";
       mission.error = "The previous process stopped during this mission. Applied changes are retained in the record. Recollect before any further writes.";
+      if (mission.external && mission.plan) mission.external.outcome = reconcileExternal(mission.plan.changes);
+      delete mission.verification;
       await this.event(mission, mission.phase, mission.error, "error");
     }
   }
@@ -204,14 +215,17 @@ export class Engine {
       throw new OperationError("Confirm the reviewed plan was applied externally before verifying its application.");
     }
     if (this.targets.has(mission.target.id)) throw new OperationError("Another operation is active for this target.");
+    if (mission.mode === "live") await this.assertCurrentTarget(mission);
     mission.status = "VERIFYING";
     delete mission.error;
+    delete mission.verification;
     await this.store.saveMission(mission);
     this.schedule(mission, () => this.verifyMission(mission));
     return mission;
   }
   async verifyExternal(id: string, hash: string, confirmed: boolean, note: string, productionConfirmation?: string): Promise<Mission> {
     const mission = await this.wait(id);
+    if (mission.external?.declaration) throw new OperationError("A versioned declaration already exists; use read-only verification.");
     if (mission.mode !== "live" || mission.status !== "READY" || !mission.plan ||
         mission.plan.exceptions.length || !mission.plan.changes.length) {
       throw new OperationError("An unblocked live plan with changes is required for external verification.");
@@ -230,11 +244,118 @@ export class Engine {
       return canonical(connection);
     };
     if (!target || bound(target) !== bound(mission.target)) throw new OperationError("Target configuration changed. Recollect.");
-    mission.external = { planHash: hash, confirmedAt: new Date().toISOString(), note: safeNote };
+    mission.external = { planHash: hash, confirmedAt: new Date().toISOString(), note: safeNote,
+      outcome: reconcileExternal(mission.plan.changes) };
     mission.status = "VERIFYING";
+    delete mission.verification;
     await this.store.saveMission(mission);
     this.schedule(mission, () => this.verifyMission(mission, true));
     return mission;
+  }
+  async declareExternal(id: string, input: ExternalDeclarationInput): Promise<Mission> {
+    return this.withHandoffLock(id, async mission => {
+      const declaration = externalDeclarationInputSchema.parse(input);
+      declaration.note = redact(declaration.note);
+      if (mission.external?.declaration) {
+        if (canonical(mission.external.declaration) === canonical(declaration)) return;
+        throw new OperationError("An external declaration already exists; reconcile it read-only instead of replacing or retrying application.");
+      }
+      if (mission.external) throw new OperationError("A legacy external declaration exists; reconcile it read-only instead of replacing it.");
+      await this.assertCurrentTarget(mission);
+      if (mission.mode !== "live" || !mission.plan || !mission.handoff?.preparedAt || !mission.handoff.approval ||
+          mission.plan.hash !== declaration.planHash || mission.handoff.manifest.artifactDigest !== declaration.artifactDigest) {
+        throw new OperationError("A prepared exact-target handoff is required for this declaration.");
+      }
+      assertHandoffApproval(mission.handoff.manifest, mission.handoff.approval);
+      if (createExternalManifest(mission).artifactDigest !== declaration.artifactDigest) throw new OperationError("The prepared handoff is stale. Recollect.");
+      mission.external = {
+        planHash: declaration.planHash, confirmedAt: new Date().toISOString(), note: declaration.note,
+        declaration, outcome: reconcileExternal(mission.plan.changes),
+      };
+      delete mission.verification;
+      mission.status = "READY";
+      await this.event(mission, "verify", "Recorded an operator declaration, not actual application. Run read-only reconciliation; no automatic application retry occurs.", "warning");
+    });
+  }
+  private async withHandoffLock(id: string, operation: (mission: Mission) => Promise<void>): Promise<Mission> {
+    const mission = await this.wait(id);
+    if (this.targets.has(mission.target.id)) throw new OperationError("Another operation is active for this target.");
+    this.targets.add(mission.target.id);
+    try { await operation(mission); return mission; }
+    finally { this.targets.delete(mission.target.id); }
+  }
+  private async assertCurrentTarget(mission: Mission): Promise<void> {
+    const current = (await this.store.targets()).find(row => row.id === mission.target.id);
+    const binding = (target: Target) => {
+      const { name: _name, createdAt: _created, monitorMinutes: _watch, ...bound } = target;
+      return canonical(bound);
+    };
+    if (!current || binding(current) !== binding(mission.target)) {
+      if (mission.verification) {
+        mission.verification.complete = false;
+        mission.verification.invalidatedAt = new Date().toISOString();
+        mission.verification.invalidationReasons = ["Registered target configuration changed. Recollect."];
+        mission.verification.runtime = [releaseSecurityWarning()];
+        mission.verification.dimensions = scopedDimensions(mission, mission.verification);
+        mission.status = "FAILED";
+        await this.store.saveMission(mission);
+      }
+      throw new OperationError("Target configuration changed. Recollect.");
+    }
+  }
+  async draftHandoff(id: string): Promise<Mission> {
+    return this.withHandoffLock(id, async mission => {
+      await this.assertCurrentTarget(mission);
+      const manifest = createExternalManifest(mission);
+      if (mission.handoff) {
+        if (mission.handoff.manifest.artifactDigest !== manifest.artifactDigest) throw new OperationError("Existing handoff changed. Recollect.");
+        return;
+      }
+      mission.handoff = { manifest };
+      await this.event(mission, "approve", "Drafted a settings-only external manifest. No external authority or application is implied.");
+    });
+  }
+  async approveHandoff(id: string, input: HandoffApprovalInput): Promise<Mission> {
+    return this.withHandoffLock(id, async mission => {
+      await this.assertCurrentTarget(mission);
+      const manifest = createExternalManifest(mission);
+      if (!mission.handoff || mission.handoff.manifest.artifactDigest !== manifest.artifactDigest) {
+        throw new OperationError("Draft the exact current external manifest first.");
+      }
+      mission.handoff.approval = createHandoffApproval(manifest, input);
+      delete mission.handoff.preparedAt;
+      await this.event(mission, "approve", "Recorded expiring local handoff approval only; an external system requires its own authorization.");
+    });
+  }
+  async revokeHandoff(id: string, approvalId: string): Promise<Mission> {
+    return this.withHandoffLock(id, async mission => {
+      if (!mission.handoff?.approval || mission.handoff.approval.id !== approvalId) throw new OperationError("Handoff approval not found.");
+      mission.handoff.approval.revokedAt ??= new Date().toISOString();
+      delete mission.handoff.preparedAt;
+      await this.event(mission, "approve", "Local handoff approval revoked; external systems are not controlled or rolled back by this action.", "warning");
+    });
+  }
+  async prepareHandoff(id: string, approvalId: string): Promise<Mission> {
+    return this.withHandoffLock(id, async mission => {
+      if (mission.handoff?.preparedAt) {
+        delete mission.handoff.preparedAt;
+        await this.store.saveMission(mission);
+      }
+      await this.assertCurrentTarget(mission);
+      const manifest = createExternalManifest(mission);
+      const approval = mission.handoff?.approval;
+      if (!mission.handoff || !approval || approval.id !== approvalId ||
+          mission.handoff.manifest.artifactDigest !== manifest.artifactDigest) throw new OperationError("Exact current handoff approval is required.");
+      assertHandoffApproval(manifest, approval);
+      if (!mission.scan || !await sourceUnchanged(mission.scan)) throw new OperationError("Source changed before handoff. Recollect.");
+      const fresh = await this.collectTarget(mission);
+      const freshScan = await readSource(mission.scan.sourceRoot, fresh.inventory.tables);
+      if (mission.scan.provenance) freshScan.provenance = mission.scan.provenance;
+      assertHandoffSnapshot(manifest, fresh.inventory, freshScan);
+      assertHandoffApproval(manifest, approval);
+      mission.handoff.preparedAt = new Date().toISOString();
+      await this.event(mission, "approve", "Read-only handoff preflight matched the relevant snapshot. External application remains manual, non-atomic, and subject to a residual race.");
+    });
   }
   private async verifyMission(mission: Mission, readOnly = true): Promise<void> {
     this.checkStop(mission);
@@ -242,44 +363,66 @@ export class Engine {
     mission.status = "VERIFYING";
     await this.event(mission, "verify", "Reading back configuration and checking static gates, permission drift, and the configured runtime scope.");
     if (mission.mode === "live" && !await sourceUnchanged(mission.scan)) throw new OperationError("Source changed before verification. Recollect.");
+    if (mission.external) {
+      mission.external.outcome = reconcileExternal(mission.plan.changes);
+      await this.store.saveMission(mission);
+    }
     const inv: Inventory = mission.mode === "synthetic" ? mission.inventory : (await this.collectTarget(mission)).inventory;
     const scan: Scan = reviewCalls(mission.scan, mission.resolutions, mission.target);
-    const readBackPassed = mission.plan.changes.every(change => inv.settings.find(row => row.id === change.settingId)?.value === change.after);
+    const outcome = reconcileExternal(mission.plan.changes, inv);
+    if (mission.external) mission.external.outcome = outcome;
+    const observedScan = mission.mode === "synthetic" ? mission.scan : await readSource(mission.scan.sourceRoot, inv.tables);
+    if (mission.scan.provenance) observedScan.provenance = mission.scan.provenance;
+    const expected = structuredClone(mission.inventory);
+    for (const change of mission.plan.changes) {
+      const row = expected.settings.find(setting => setting.id === change.settingId);
+      const observed = inv.settings.find(setting => setting.id === change.settingId);
+      if (row) {
+        row.value = change.after;
+        if (observed?.etag) row.etag = observed.etag; else delete row.etag;
+      }
+    }
+    const baselineBound = mission.mode === "synthetic" ||
+      mission.plan.snapshotHash === relevantSnapshotHash(mission.inventory, mission.scan);
+    const snapshotMatches = baselineBound && relevantSnapshotHash(expected, mission.scan) === relevantSnapshotHash(inv, observedScan);
+    const readBackPassed = inv.errors.length === 0 && (!mission.plan.changes.length || outcome.state === "CORROBORATED");
     const securityUnchanged = securityHash(inv) === mission.plan.securityHash;
     const gates = audit(inv, scan);
     const profiles = await this.store.profiles();
     const journeys = await this.store.journeys();
-    let runtime: RuntimeCheck[] = mission.mode === "synthetic" ? [{
+    let runtime: RuntimeCheck[] = !snapshotMatches ? [{
+      name: "Relevant snapshot drift", profile: "All profiles", status: "UNVERIFIED",
+      message: "Recorded runtime claims were invalidated by fresh settings, metadata/view, security, source or provenance drift. Recollect.",
+    }] : mission.mode === "synthetic" ? [{
       name: "Synthetic simulation", profile: "Fixture", status: "PASS",
       message: "Fixture configuration and source were checked. This is not live-site or deployment evidence.",
     }] : await this.runtime.verify(mission.target, inv, scan, profiles, journeys, readOnly, () => this.checkStop(mission));
-    if (mission.mode === "live") runtime.push({
-      name: "Release and security coverage", profile: "All profiles", status: "UNVERIFIED",
-      message: "Deployed source identity and applicable column security have not been independently established.",
-    });
+    if (mission.mode === "live") runtime.push(releaseSecurityWarning());
     this.checkStop(mission);
-    const exercised = runtime.filter(check => /\[(journey|mutation):/.test(check.name));
-    const exercisedKeys = new Set(exercised.map(check => `${check.profile}:${check.name}`));
     const cacheDeadline = Date.now() + 15 * 60 * 1000;
     let attempt = 0;
-    while (mission.mode === "live" && readBackPassed && gates.every(gate => gate.passed) &&
+    while (mission.mode === "live" && snapshotMatches && readBackPassed && gates.every(gate => gate.passed) &&
       runtime.some(check => check.status === "FAIL" && check.httpStatus === 400 && /not.*enabled|column.*not|attribute.*not/i.test(check.message)) &&
       Date.now() < cacheDeadline) {
       await this.event(mission, "verify", "Portal configuration may still be cached. Retrying live probes within a bounded 15-minute window.", "warning");
-      await delay(Math.min(30000, 5000 * 2 ** attempt++), undefined, { signal: this.controllers.get(mission.id)?.signal });
+      await this.cacheRetryDelay(Math.min(30000, 5000 * 2 ** attempt++), this.controllers.get(mission.id)?.signal);
       const probes = await this.runtime.verify(mission.target, inv, scan, profiles, journeys, true, () => this.checkStop(mission));
-      runtime = [...probes.filter(check => !exercisedKeys.has(`${check.profile}:${check.name}`) &&
-        !(check.name.includes("[coverage:") && exercised.some(previous => previous.profile === check.profile &&
-          previous.status === "PASS" && previous.name.includes("[journey:")))), ...exercised];
+      runtime = mergeCacheRetry(runtime, probes);
     }
     this.checkStop(mission);
-    const failed = !readBackPassed || !securityUnchanged || gates.some(gate => !gate.passed) || runtime.some(check => check.status === "FAIL");
+    const failed = !snapshotMatches || !readBackPassed || !securityUnchanged || gates.some(gate => !gate.passed) || runtime.some(check => check.status === "FAIL");
     const complete = mission.mode === "synthetic" && !failed && runtime.some(check => check.status === "PASS") &&
       runtime.every(check => ["PASS", "SKIPPED"].includes(check.status));
+    const checkedAt = new Date().toISOString();
     mission.verification = {
-      checkedAt: new Date().toISOString(), scope: mission.mode === "synthetic" ? "synthetic" :
+      checkedAt, scope: mission.mode === "synthetic" ? "synthetic" :
         readOnly ? "read-only" : "configured-journeys",
       readBackPassed, securityUnchanged, gates, runtime, complete,
+      dimensions: scopedDimensions(mission, { readBackPassed, securityUnchanged, gates, runtime,
+        ...(!snapshotMatches ? { invalidatedAt: checkedAt } : {}) }),
+      binding: { schemaVersion: 1, snapshotHash: relevantSnapshotHash(inv, observedScan), sourceHash: observedScan.sourceHash, planHash: mission.plan.hash },
+      ...(!snapshotMatches ? { invalidatedAt: checkedAt,
+        invalidationReasons: ["Fresh relevant snapshot differs from the reviewed baseline plus the exact planned settings changes. Recollect and reapprove."] } : {}),
     };
     mission.status = failed ? "FAILED" : complete ? "VERIFIED" : "CONFIG_VERIFIED";
     await this.event(mission, "verify", failed ? "Verification found a failure. Review the checks; applied changes are recorded, and no wildcard rollback is attempted." :
@@ -290,15 +433,25 @@ export class Engine {
 }
 
 export function evidenceFor(mission: Mission) {
+  const exported = redactEvidence(missionSchema.parse(mission));
+  const dimensions = exported.verification?.dimensions;
+  exported.exportEvidence = {
+    schemaVersion: 1, redacted: true, freshness: "RECORDED_ONLY",
+    integrityScope: "Outer SHA-256 covers this redacted export only. Nested source/plan/artifact digests reference original private inputs; redacted manifests are not deployable. No signature, platform attestation or current-state freshness is established.",
+    missingDimensions: dimensions ? Object.entries(dimensions).filter(([key, value]) => key !== "schemaVersion" &&
+      typeof value === "object" && !["PASS", "NOT_APPLICABLE"].includes(value.status)).map(([key]) => key) :
+      ["configuration", "provenance", "columnSecurity", "runtime", "signOff"],
+  };
   const report = {
     format: "power-pages-cockpit/v1",
-    mission,
+    mission: exported,
     limitations: [
       mission.mode === "synthetic" ? "Synthetic evidence is not a live-environment verdict." : "Verification covers recorded inputs and configured journeys, not every possible application branch.",
       "Role-profile labels are operator-declared; effective behavior is tested.",
       "Production mutations are not replayed by runtime verification.",
       "Evidence integrity is a content hash, not an independently signed deployment attestation.",
       "Historical live verification statuses reflect the checks available at the time and are not environment-wide sign-off.",
+      "Redacted export is a recorded snapshot only; material drift requires fresh read-only reconciliation. Local approvals do not enforce external authority or atomicity.",
     ],
   };
   return { ...report, integrity: { algorithm: "SHA-256", sha256: sha256(JSON.stringify(report)) } };

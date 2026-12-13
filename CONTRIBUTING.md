@@ -4,6 +4,10 @@ Use the [manual setup instructions](./README.md#manual-setup) before changing co
 
 Review the [disclaimer](./DISCLAIMER.md) before using or distributing this project.
 
+Keep the [support matrix](./docs/support-matrix.md) and [operator runbook](./docs/operator-runbook.md) aligned with implementation. Enhanced data model, SPA acquisition and enhanced authorization preview are independent axes. Do not replace missing live qualification with a local test or an operator declaration.
+
+Use the [independent pilot checklist](./docs/pilot-checklist.md) for evidence requirements, not as a claim that a pilot ran. Preserve independent clean-Windows setup, owner license decision, actual manual-touch metrics and independent exact-release re-score as open gates until their real acceptance evidence exists.
+
 ## Pick a focused change
 
 1. Read the [project status](./README.md#current-status) and [shared contracts](./core/types.ts).
@@ -22,9 +26,11 @@ Review the [disclaimer](./DISCLAIMER.md) before using or distributing this proje
 
 The scanner, inventory helpers, local mission workflow, and browser cockpit are implemented. Synthetic and mocked tests do not establish support for every live tenant or customization.
 
-## Historical readiness assessment
+## Remediation work board
 
-The historical self-assessment below is not a live qualification result. A subsequent independent audit assessed 50.5/100 (51 rounded). Local test results do not change either score.
+The [atomic Kanban](./docs/remediation-kanban.md) tracks four ownership groups: Purple (inventory), Gold (analysis), Yellow (delivery and verification), and Cyan (operator experience). The [importable cards](./evidence/remediation/board.json) use **To do -> In progress -> Done**, with one active card per owner and no blocked bucket. Done requires per-card empirical evidence and integration acceptance; platform claims also require authorized qualification. Regenerate the board with `node tools/remediation-board.mjs`.
+
+The historical pre-remediation self-assessment below is not a score earned by current work. A subsequent independent audit assessed 50.5/100 (51 rounded). Neither score rises automatically with local card completion; an independent evidence-based re-score remains a separate card.
 
 | Category | Weight | Historical score | Evidence and remaining gate at assessment |
 | --- | ---: | ---: | --- |
@@ -34,7 +40,7 @@ The historical self-assessment below is not a live qualification result. A subse
 | Verification | 25% | 40/100 | Browser tests exercise read-only and ambiguous-mutation guards; live roles, column controls, journeys and site scope were unqualified. |
 | Documentation | 10% | 75/100 | User and contributor guidance described local limits and a pilot; an authorized pilot had not validated the procedures. |
 
-The historical weighted self-assessment was **52.5/100**. Synthetic and mocked checks do not earn live-evidence credit.
+The historical weighted self-assessment was **52.5/100**. Synthetic and mocked checks do not earn live-evidence credit. Consult the board for current work and evidence rather than treating historical scores as current qualification.
 
 ## Project layout
 
@@ -51,7 +57,7 @@ The historical weighted self-assessment was **52.5/100**. Synthetic and mocked c
 | [fixtures/factory.ts](./fixtures/factory.ts) | Isolated synthetic inventories and call sites. |
 | [tests/](./tests/) | Node suites and mocked Dataverse integration tests. |
 | [tools/tdd.mjs](./tools/tdd.mjs) | Red/green runner with log hashes and run history. |
-| `evidence/tdd/` | Local generated TDD logs and history; ignored by Git. |
+| [evidence/tdd/](./evidence/tdd/) | Local generated TDD logs and history; ignored by Git. |
 
 ## Implementation conventions
 
@@ -180,6 +186,12 @@ This uses fabricated inventory and scan data from the [fixture factory](./fixtur
 
 G1 checks wildcard settings, inventory completeness, and eligible allow lists. G2 validates setting casing and table/column logical names. G3 checks supplied call sites against enabled tables and allowed columns, including related columns and lookup-property normalization. Each returns a `Gate` with an ID, `passed`, and structured `failures`. G4-G8 are reserved type identifiers; approval, application, and runtime verification are separately reported phases, not invented passing gates.
 
+### Clean-checkout release validation
+
+[Local release validation CI](./.github/workflows/local-validation.yml) is configured for a fresh Windows checkout on stable Node 24 (within the package engine range). It runs `npm ci`, typecheck, the Node suite, a fresh build, Chromium installation and the isolated Playwright suite. It has read-only repository permissions, does not persist checkout credentials or use tenant secrets, and uploads command logs, browser reports and failure traces for 14 days. The npm lockfile pins installed packages; Node's stable 24.x line receives updates.
+
+Workflow configuration is not a successful CI run. A release reviewer must inspect the **actual run for the exact revision**, all step exit codes and artifacts; failed/missing jobs remain failures/gaps. Local mock results are not live qualification, independent business-user usability, clean-machine installation evidence or a production approval. Inspect artifacts before sharing and do not add tenant credentials or live endpoints to these tests.
+
 ## Recording TDD evidence
 
 The [TDD runner](./tools/tdd.mjs) records selected test runs. It does not collect live Power Pages evidence.
@@ -204,7 +216,7 @@ Replace `contributor-change-01` with a fresh stage for your change. Stage identi
 - Inspect the red log to confirm the failure is the intended assertion, not a pending baseline failure, missing dependency, or runtime error.
 - Use relevant tests; an unrelated baseline failure is not meaningful red evidence.
 
-The runner writes a log for each phase and appends an entry to `evidence/tdd/history.json`, recording timestamps, the test command and exit code, Node version, log/test SHA-256 hashes, and the Git commit when available. It replaces absolute checkout paths in test output with `<workspace>` before hashing. An entry with `originalSha256` identifies an older log that was redacted after capture; `sha256` verifies the redacted copy.
+The runner writes a log for each phase and appends an entry to [history.json](./evidence/tdd/history.json), recording timestamps, the test command and exit code, Node version, log/test SHA-256 hashes, and the Git commit when available. It replaces absolute checkout paths in test output with `<workspace>` before hashing. An entry with `originalSha256` identifies an older log that was redacted after capture; `sha256` verifies the redacted copy.
 
 Run evidence commands serially because they share the history file. Do not edit or delete earlier logs to manufacture a green history; choose a new stage when a run needs to be repeated.
 
@@ -215,9 +227,12 @@ Without a Git repository and commit, the runner records a null commit and a warn
 - Keep fixtures synthetic. Do not replace `fixture_*` names, `.example.invalid` URLs, or fabricated credentials with real customer or site data.
 - Use generic examples. If an example needs a named organization, use Contoso.
 - Never commit credentials, tokens, authenticated browser state, or unsanitized inventory/evidence exports.
-- [The ignore rules](./.gitignore) exclude generated evidence, dependencies, build output, local environment/configuration files, and runtime authentication/results. Do not force-add these files as part of routine contributions.
+- [The ignore rules](./.gitignore) exclude private/generated evidence, dependencies, build output, local environment/configuration files, and runtime authentication/results. The narrow public exception is sanitized local remediation metadata in `evidence/remediation/{cards,activity,integration,board,purple,gold,yellow,cyan}.json`; never place tenant evidence or private state in those files. Do not force-add other ignored output as part of routine contributions.
+- Follow the [state/retention procedure](./docs/operator-runbook.md#private-state-retention-and-session-expiry): locking a tab is not credential revocation; reports and traces need sanitization and approved retention. No automatic expiry/cleanup or secure erase is promised.
 - If review evidence is needed, share only sanitized, relevant output through an approved channel and clearly identify synthetic versus live results.
 - When changing dependencies, update [package.json](./package.json) and [package-lock.json](./package-lock.json) together using npm. Do not hand-edit the lockfile.
+
+Follow [SECURITY.md](./SECURITY.md) for private reporting and reproducible release maintenance. Use GitHub private vulnerability reporting only if the owner enabled it; otherwise the owner must configure an approved private route before sensitive details are shared. Do not invent contacts or publish exploitable details in issues. License/use/distribution terms remain an owner/legal decision, not a contributor or agent grant.
 
 ## Pull-request checklist
 
