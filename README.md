@@ -29,18 +29,26 @@ Start in nonproduction. A selected site's results do not prove environment-wide 
 
 ### Windows quick start
 
-1. **Get the project.** On GitHub, select **Code > Download ZIP**, then **Extract All**. If you already have a clone, use it instead. Open the folder containing [Start PortalScope.cmd](<./Start PortalScope.cmd>).
-2. **Install Node.js.** Use [Node.js 24 LTS](https://nodejs.org/en/download) with npm, or another [supported version](#prerequisites). Use your organization's approved software portal if required.
-3. **Launch.** Double-click **Start PortalScope.cmd**. It installs dependencies when needed, builds the app, attempts to set up Chromium for browser verification, and opens the cockpit in your default browser. Keep the server window open.
-4. **Try the tool.** Select **Try synthetic mission**. No Git, Azure CLI, or Power Platform sign-in is needed. If the browser doesn't open, paste the **complete private URL** from the launcher into your browser. Do not share it: it contains your local access key. Use [local recovery](#recover-a-locked-tab) if you lock the tab, and press `Ctrl+C` in the original server window when finished.
+#### Before you download
 
-Initial setup needs access to your configured npm registry. If Chromium cannot be downloaded from Playwright, synthetic training is still available.
+- Windows, Windows PowerShell, a browser, and a writable local folder. Windows PowerShell must be available as `powershell.exe` on PATH.
+- 64-bit Windows (x64 or ARM64). No manual Node.js installation is needed: the launcher reuses supported Node.js/npm or downloads Node.js 24 LTS into your user-local `PortalScope\runtimes` directory. It verifies the official SHA-256 checksum, needs no administrator rights, and does not change your system Node.js installation or permanent PATH.
+- Access to `nodejs.org` if Node.js/npm is missing or unsupported. If no PowerShell execution policy is configured, the launcher enables `RemoteSigned` only for its child process. Configured policies are not overridden; downloaded unsigned scripts may still be blocked. Follow your organization's approved route for blocked scripts or downloads.
+- Access to your configured npm registry when installing dependencies. Access to Playwright's download service is only needed to install Chromium for optional browser verification. Follow your organization's software and network policies.
+- No Git, Azure CLI, Power Platform sign-in, or tenant is required for synthetic training. For live analysis, review the separate [access and qualification requirements](#live-analysis-and-manual-remediation).
+
+#### Download and launch
+
+1. **Get the project and launch it.** Review the [disclaimer](./DISCLAIMER.md) and license status. On GitHub, select **Code > Download ZIP**, then **Extract All** (or use your existing clone). Double-click [Start PortalScope.cmd](<./Start PortalScope.cmd>). It checks Node.js/npm and installs them privately if needed, installs and verifies locked dependencies, builds the app, attempts to install optional Chromium, and opens the local cockpit. Keep the server window open.
+2. **Try the tool.** Select **Try synthetic mission**. If the browser doesn't open, paste the **complete private URL** from the launcher into your browser. Do not share it: it contains your local access key. Use [local recovery](#recover-a-locked-tab) if you lock the tab, and press `Ctrl+C` in the original server window when finished.
+
+For an optional inspection without installing, building, starting the cockpit or contacting a tenant, run `& ".\Start PortalScope.cmd" --check` in PowerShell. Missing core prerequisites return a nonzero exit; reopen without `--check` for automatic setup. Chromium is optional for synthetic training. Live credentials, source acquisition, tenant permissions and organizational approval are not installed or granted by the launcher.
 
 ### Recover a locked tab
 
 You do not need to memorize the access key. For an instance started by the Windows launcher, reopen **Start PortalScope.cmd** from the same checkout. It verifies and reopens the existing instance without starting a second server.
 
-From a terminal in the project folder, use:
+If the launcher installed Node.js privately, use the launcher to reopen the cockpit; it does not add npm to other terminals. If Node.js/npm is already on your terminal's PATH, you can also run:
 
 ```powershell
 npm run kit -- open
@@ -145,9 +153,12 @@ History, downloaded sources, and private browser sessions live outside the works
 
 ## Commands
 
+Terminal `npm` commands below require Node.js/npm on that terminal's PATH. The Windows launcher manages its private runtime automatically.
+
 | Command | Purpose |
 | --- | --- |
-| `& ".\Start PortalScope.cmd"` | Install dependencies when needed, build the cockpit, and start or reopen it locally. |
+| `& ".\Start PortalScope.cmd" --check` | Check Windows setup without installing, building, or starting the cockpit. |
+| `& ".\Start PortalScope.cmd"` | Verify prerequisites, install missing or mismatched dependencies, build, and start or reopen the local cockpit. |
 | `npm start` | Build and start the private local browser cockpit on port 4173 by default. |
 | `npm run kit -- serve --port 0 --open` | Start a built cockpit on an available loopback port and open the default browser on Windows. |
 | `npm run kit -- open [--data-dir <directory>]` | Verify and reopen the running private instance without memorizing a key or restarting the server. |
@@ -159,8 +170,8 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 
 ## Troubleshooting
 
-- **Setup fails:** check access to the configured npm registry and read the error in the launcher window before retrying.
-- **Chromium is unavailable:** synthetic training does not need it. For browser verification, resolve the reported issue and run `npm run browsers:install`.
+- **Preflight reports `[SETUP NEEDED]`:** run the [Windows launcher](<./Start PortalScope.cmd>) without `--check`. If installation fails, check access to the configured npm registry and read the reported error before retrying.
+- **Preflight reports `[OPTIONAL]` for Chromium:** synthetic training does not need it. Resolve the reported network or browser issue, then reopen the launcher to retry installation. With Node.js/npm on your terminal's PATH, you can also use `npm run browsers:install`.
 - **TypeScript fails to run directly:** check `node --version` against the declared engine range and rerun `npm ci` if dependencies are missing.
 - **Tab locked or access key lost:** use the [local reopen command](#recover-a-locked-tab) with the same state directory; do not delete or edit the lock file to bypass access checks.
 - **Collection cannot authenticate:** sign in to the cockpit's Azure CLI profile and confirm Dataverse access in the selected tenant.

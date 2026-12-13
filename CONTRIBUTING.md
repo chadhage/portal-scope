@@ -1,6 +1,6 @@
 # Contributor guide
 
-Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start PortalScope.cmd>) is the double-click option for users who only need to run the cockpit. Playwright Chromium is optional for synthetic training, but required for browser tests.
+Use the [manual setup instructions](./README.md#manual-setup) before changing code. For local use on Windows, follow the [Windows quick start](./README.md#windows-quick-start): double-click the launcher for automatic prerequisite setup and launch. `& ".\Start PortalScope.cmd" --check` is an optional inspection-only mode. Playwright Chromium is optional for synthetic training, but required for browser tests.
 
 Review the [disclaimer](./DISCLAIMER.md) before using or distributing this project.
 
@@ -16,6 +16,7 @@ Review the [disclaimer](./DISCLAIMER.md) before using or distributing this proje
    | Source scanning, website data-model detection, view parsing, and Dataverse reads | [inventory-scanner.test.ts](./tests/inventory-scanner.test.ts) |
    | Collection, synthetic approval, live-write guards, cancellation, evidence, and local API | [cockpit.test.ts](./tests/cockpit.test.ts) |
    | React command center and in-browser portal verification | [runtime/](./runtime/) |
+   | Windows preflight and dependency setup | [setup.test.ts](./tests/setup.test.ts) |
 
 4. Keep changes scoped. Do not bundle unrelated fixes or claim unsupported source patterns are resolved.
 
@@ -136,6 +137,10 @@ npm run runtime
 ```
 
 Browser tests use isolated state and in-memory portal responses. They cover React interactions, approval, source review, evidence, responsive layout, response-path assertions, excluded columns, and mutation guards. They do not operate a real Power Pages environment.
+
+For Windows setup changes, run `node --test tests\setup.test.ts` for isolated setup scenarios and `& ".\Start PortalScope.cmd" --check` to check the actual checkout. The latter does not verify live-environment access or start the server.
+
+For runtime bootstrap changes, include `tests\bootstrap.test.ts` in the same Node test run. [bootstrap.ps1](./tools/bootstrap.ps1) runs before Node is available, verifies official archive hashes, installs only into per-user storage, and changes PATH only inside its child process. The launcher uses process-only `RemoteSigned` only when every policy scope is undefined; it must not override configured policies or bypass downloaded-file signature checks. Tests use synthetic archives and mocked downloads, never install a system runtime or contact a tenant. Preserve inspection-only behavior.
 
 For Vite development, set `$env:COCKPIT_DEV="1"` and run `npm run kit -- serve` in one PowerShell terminal. Run `npm run dev` in another. Open Vite and enter the backend's key. Never weaken origin/key checks for convenience.
 
