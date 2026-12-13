@@ -1,6 +1,6 @@
 # Contributor guide
 
-Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start PortalScope.cmd>) is the double-click option for users who only need to run the cockpit.
+Use the [manual setup instructions](./README.md#manual-setup) to install dependencies and establish the current test baseline before changing code. The [Windows launcher](<./Start PortalScope.cmd>) is the double-click option for users who only need to run the cockpit. Playwright Chromium is optional for synthetic training, but required for browser tests.
 
 Review the [disclaimer](./DISCLAIMER.md) before using or distributing this project.
 
@@ -21,6 +21,37 @@ Review the [disclaimer](./DISCLAIMER.md) before using or distributing this proje
 
 The scanner, inventory helpers, local mission workflow, and browser cockpit are implemented. Synthetic and mocked tests do not establish support for every live tenant or customization.
 
+## Historical readiness assessment
+
+The historical self-assessment below is not a live qualification result. A subsequent independent audit assessed 50.5/100 (51 rounded). Local test results do not change either score.
+
+| Category | Weight | Historical score | Evidence and remaining gate at assessment |
+| --- | ---: | ---: | --- |
+| Discovery | 20% | 60/100 | Collection and environment assessment tests exercise pagination, denial, and incomplete outcomes; independent environment-wide inventory and column-control collection were missing. |
+| Analysis | 20% | 65/100 | Scanner tests cover known callers and unsupported cases; deployed-release binding and complete source coverage were not established. |
+| Safe application | 25% | 40/100 | Mission tests confirm live writes are blocked and external reconciliation is separate; delivery and external drift protection were not fully qualified. |
+| Verification | 25% | 40/100 | Browser tests exercise read-only and ambiguous-mutation guards; live roles, column controls, journeys and site scope were unqualified. |
+| Documentation | 10% | 75/100 | User and contributor guidance described local limits and a pilot; an authorized pilot had not validated the procedures. |
+
+The historical weighted self-assessment was **52.5/100**. Synthetic and mocked checks do not earn live-evidence credit.
+
+## Project layout
+
+| Location | Responsibility |
+| --- | --- |
+| [core/types.ts](./core/types.ts) | Inventory, scan, call-site, finding, and gate contracts; shared helpers. |
+| [audit/](./audit/) | Configuration, naming, and coverage audits. |
+| [inventory/](./inventory/) | Website-model detection, view parsing, and read-only Dataverse client. |
+| [scanner/](./scanner/) | AST source-to-call-site analysis and explicit unresolved findings. |
+| [cockpit/](./cockpit/) | Mission orchestration, collection/planning, synthetic application, private state, runtime checks, and server. |
+| [cockpit/ui/](./cockpit/ui/) | React dashboard, source review, approvals, sessions, journeys, and evidence downloads. |
+| [runtime/](./runtime/) | Playwright configuration, UI tests, and isolated portal verification fixtures. |
+| [cli.ts](./cli.ts) | Server, synthetic mission, and evidence-verification commands. |
+| [fixtures/factory.ts](./fixtures/factory.ts) | Isolated synthetic inventories and call sites. |
+| [tests/](./tests/) | Node suites and mocked Dataverse integration tests. |
+| [tools/tdd.mjs](./tools/tdd.mjs) | Red/green runner with log hashes and run history. |
+| `evidence/tdd/` | Local generated TDD logs and history; ignored by Git. |
+
 ## Implementation conventions
 
 - Follow the existing ESM style: relative imports include `.ts`, and type-only imports use `import type`.
@@ -29,6 +60,15 @@ The scanner, inventory helpers, local mission workflow, and browser cockpit are 
 - Use guards and proper types instead of weakening type checking with `any` or unsafe casts.
 - Keep changes small, preserve intended behavior, and update directly affected documentation.
 - Surface read failures and unresolved analysis explicitly. Do not turn missing data or unsupported input into a successful audit.
+
+### Themes, stylesheets, and branding
+
+The cockpit follows [Fluent Design 2](https://fluent2.microsoft.design/). Its violet-to-indigo accents reference [Microsoft's Power Pages icon](https://learn.microsoft.com/en-us/power-platform/guidance/icons); the [PortalScope logo](./assets/portalscope-logo.svg) is original artwork.
+
+- [style.css](./cockpit/ui/style.css) contains the cockpit styles and light/dark theme variables. [index.html](./cockpit/ui/index.html) selects the initial theme, and [App.tsx](./cockpit/ui/App.tsx) implements the user-facing toggle on the unlock screen and dashboard.
+- Keep the disclaimer visible below screens and inside dialogs without covering controls. Test keyboard access and desktop/mobile layouts when changing the interface.
+- The [informational microsite](./docs/index.html) is a separate static page, published from `main:/docs`; it does not host the cockpit or backend. Keep private state and evidence out of the published site.
+- After changing UI source, rebuild and restart the cockpit before refreshing. Its Build identifier fingerprints the UI source and dependency manifest; it is not an update check or independent verification of the running backend.
 
 ### Preserve the audit behavior
 
@@ -101,6 +141,40 @@ For Vite development, set `$env:COCKPIT_DEV="1"` and run `npm run kit -- serve` 
 
 Documentation-only changes do not need a runtime test run unless they introduce runnable examples or change tooling instructions. Check links, script names, prerequisites, and status claims against the project.
 
+### Run a synthetic audit programmatically
+
+From the project root, run:
+
+```powershell
+@'
+import { auditConfig, auditNames, auditCoverage } from "./audit/index.ts";
+import { FIXTURE_NOTICE, inventory, scan } from "./fixtures/factory.ts";
+
+const inv = inventory();
+const gates = [
+  auditConfig(inv),
+  auditNames(inv),
+  auditCoverage(inv, scan()),
+];
+
+console.log(FIXTURE_NOTICE);
+console.log(JSON.stringify(gates, null, 2));
+if (gates.some(gate => !gate.passed)) process.exitCode = 1;
+'@ | node --input-type=module
+```
+
+This uses fabricated inventory and scan data from the [fixture factory](./fixtures/factory.ts) and makes no live requests. After the fixture notice, the expected result is:
+
+```json
+[
+  { "id": "G1", "passed": true, "failures": [] },
+  { "id": "G2", "passed": true, "failures": [] },
+  { "id": "G3", "passed": true, "failures": [] }
+]
+```
+
+G1 checks wildcard settings, inventory completeness, and eligible allow lists. G2 validates setting casing and table/column logical names. G3 checks supplied call sites against enabled tables and allowed columns, including related columns and lookup-property normalization. Each returns a `Gate` with an ID, `passed`, and structured `failures`. G4-G8 are reserved type identifiers; approval, application, and runtime verification are separately reported phases, not invented passing gates.
+
 ## Recording TDD evidence
 
 The [TDD runner](./tools/tdd.mjs) records selected test runs. It does not collect live Power Pages evidence.
@@ -125,7 +199,7 @@ Replace `contributor-change-01` with a fresh stage for your change. Stage identi
 - Inspect the red log to confirm the failure is the intended assertion, not a pending baseline failure, missing dependency, or runtime error.
 - Use relevant tests; an unrelated baseline failure is not meaningful red evidence.
 
-The runner writes a log for each phase and appends an entry to [history.json](./evidence/tdd/history.json), recording timestamps, the test command and exit code, Node version, log/test SHA-256 hashes, and the Git commit when available. It replaces absolute checkout paths in test output with `<workspace>` before hashing. An entry with `originalSha256` identifies an older log that was redacted after capture; `sha256` verifies the redacted copy.
+The runner writes a log for each phase and appends an entry to `evidence/tdd/history.json`, recording timestamps, the test command and exit code, Node version, log/test SHA-256 hashes, and the Git commit when available. It replaces absolute checkout paths in test output with `<workspace>` before hashing. An entry with `originalSha256` identifies an older log that was redacted after capture; `sha256` verifies the redacted copy.
 
 Run evidence commands serially because they share the history file. Do not edit or delete earlier logs to manufacture a green history; choose a new stage when a run needs to be repeated.
 

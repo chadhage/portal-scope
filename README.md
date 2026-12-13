@@ -2,40 +2,39 @@
 
 ![PortalScope logo](./assets/portalscope-logo.svg)
 
-PortalScope uses the violet-to-indigo accent colors in [Microsoft's official Power Pages icon](https://learn.microsoft.com/en-us/power-platform/guidance/icons); the PortalScope logo artwork itself is original.
-
 > **Disclaimer:** Use at your own risk. This is an independent project, not an official or Microsoft-supported product. It is provided "AS IS" without warranties. Read the [full disclaimer](./DISCLAIMER.md) before use or distribution.
 
-A local browser cockpit for investigating Power Pages Web API column allow lists. It combines website-scoped Dataverse inventory, source analysis, proposed changes, and scoped verification. Live changes require an external, authorized process.
+PortalScope helps you investigate Power Pages Web API wildcard column settings (`Webapi/<table-logical-name>/fields = *`). Its local browser cockpit combines website-scoped Dataverse inventory, source analysis, proposed explicit-column settings, and scoped verification. Live changes require an external, authorized process.
 
 No customer or tenant is preconfigured. For live analysis, select your own Dataverse organization and Power Pages site. Training uses synthetic data and does not connect to a tenant.
 
-Use the [Windows quick start](#windows-quick-start) to launch the cockpit, or see the [contributor guide](./CONTRIBUTING.md) for development.
+Start with the [Windows quick start](#windows-quick-start) and a synthetic mission, then follow [live analysis and manual remediation](#live-analysis-and-manual-remediation) for an authorized nonproduction pilot.
 
-The [informational microsite](./docs/index.html) is a static page, separate from the local cockpit. To publish it with GitHub Pages, push the `docs` folder, then select **Settings > Pages > Deploy from a branch** and choose the desired branch and `/docs` folder. GitHub Pages is public and does not host the cockpit backend; do not publish private state or evidence.
+The [informational microsite](https://chadhage.github.io/portal-scope/) is separate from the local cockpit; it does not host the cockpit or its backend.
 
 ## Current status
 
 The cockpit runs on loopback only. No Azure hosting or infrastructure provisioning is required.
 
-- [Inventory helpers](./inventory/index.ts), the [Dataverse reader](./inventory/client.ts), and the [AST source scanner](./scanner/index.ts) are implemented.
-- The [mission engine](./cockpit/engine.ts) collects a selected website's metadata, analyzes source, and generates a source-bound, settings-only plan.
+- It collects a selected website's metadata, analyzes supplied source, and generates a source-bound, settings-only plan.
 - Direct live settings writes are disabled at the backend for both models. Synthetic approval only simulates application.
 - Read-back and [runtime checks](./cockpit/runtime.ts) are scoped and cannot establish complete live sign-off; source/release identity and column-security coverage remain unverified.
 - Synthetic training, mocked transport tests, and live evidence are explicitly distinguished. This implementation has not been validated against your tenant.
 
 No live model or acquisition path has been qualified. Incomplete discovery, metadata, source or authorization evidence must not be interpreted as clean. ETags do not establish a supported write contract.
 
+Start in nonproduction. A selected site's results do not prove environment-wide coverage; use the [qualification checklist](#nonproduction-qualification-checklist) before relying on live results.
+
 ## Getting started
 
 ### Windows quick start
 
-1. If you downloaded a ZIP, right-click it and choose **Extract All**. Open the extracted folder containing [Start PortalScope.cmd](<./Start PortalScope.cmd>). If you cloned the project, open the clone folder instead.
-2. Install [Node.js 24 LTS](https://nodejs.org/en/download) if you don't have a supported version. Use your organization's approved software portal if required. Node.js includes npm.
-3. Double-click **Start PortalScope.cmd**. Keep the window open. The launcher installs dependencies when needed, builds the app, attempts to set up Chromium for browser verification, and opens the cockpit in your default browser on an available local port. Initial setup needs access to the configured npm registry and, for Chromium, the Playwright download service.
-4. Choose **Try synthetic mission** for a first run. You don't need Git, Azure CLI, or a Power Platform sign-in for training.
+1. **Get the project.** On GitHub, select **Code > Download ZIP**, then **Extract All**. If you already have a clone, use it instead. Open the folder containing [Start PortalScope.cmd](<./Start PortalScope.cmd>).
+2. **Install Node.js.** Use [Node.js 24 LTS](https://nodejs.org/en/download) with npm, or another [supported version](#prerequisites). Use your organization's approved software portal if required.
+3. **Launch.** Double-click **Start PortalScope.cmd**. It installs dependencies when needed, builds the app, attempts to set up Chromium for browser verification, and opens the cockpit in your default browser. Keep the server window open.
+4. **Try the tool.** Select **Try synthetic mission**. No Git, Azure CLI, or Power Platform sign-in is needed. If the browser doesn't open, paste the **complete private URL** from the launcher into your browser. Do not share it: it contains your local access key. Use [local recovery](#recover-a-locked-tab) if you lock the tab, and press `Ctrl+C` in the original server window when finished.
 
-If the browser doesn't open, paste the **complete private URL** printed in the launcher window into your browser. Don't share it: the URL contains your local access key. If Chromium can't be downloaded, you can still use synthetic training; rerun the launcher when the download is available to enable browser verification. If setup fails, the window stays open with the error. To reopen an existing instance, use the recovery instructions below. Close the original server with `Ctrl+C` when finished.
+Initial setup needs access to your configured npm registry. If Chromium cannot be downloaded from Playwright, synthetic training is still available.
 
 ### Recover a locked tab
 
@@ -68,7 +67,7 @@ Instances started before recovery support was added need a one-time stop/restart
 - Independently acquired, dedicated website/application source. Automatic PAC download is disabled until site-type selection is supported.
 - For external application: an authorized operator and the organization's approved configuration or ALM process.
 
-Synthetic training and unit tests need no Azure credentials or Power Pages site. Browser verification needs Chromium; install it with the command below. Dependency installation requires access to the configured npm registry.
+Synthetic training and unit tests need no Azure credentials or Power Pages site. Dependency installation requires access to the configured npm registry.
 
 #### Start the cockpit
 
@@ -77,14 +76,16 @@ These are the manual PowerShell commands for contributors or users who prefer a 
 ```powershell
 Set-Location "C:\path\to\power-pages-wildcard-column-names"
 node --version
+npm --version
 npm ci
-npm run browsers:install
 npm start
 ```
 
+For role capture, browser verification, or Playwright tests, also run `npm run browsers:install` after `npm ci`. This is not required for synthetic training.
+
 Open the complete loopback URL printed in the terminal. It includes a private access key in the URL fragment; the frontend removes the fragment and keeps the key in that browser tab's session storage. Do not share the launch URL or expose the server through a tunnel/reverse proxy.
 
-The cockpit uses a [Fluent Design 2](https://fluent2.microsoft.design/) visual style. It starts in your system's light or dark theme; the header lets you switch themes on both the unlock screen and the dashboard.
+The cockpit starts in your system's light or dark theme; the header lets you switch themes on both the unlock screen and the dashboard.
 
 A compact disclaimer remains visible below every tool screen and inside dialogs without covering controls. **Full disclaimer** opens the repository's complete notice in a separate tab, including before unlocking.
 
@@ -94,61 +95,7 @@ The footer also shows a **Build** identifier. It is a fingerprint of the source 
 
 Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** uses a private local CLI profile by default; it does not change your environment. If you provide `AZURE_CONFIG_DIR`, that explicit profile is used instead.
 
-`npm ci` installs [locked dependencies](./package-lock.json). Node runs the TypeScript backend directly; no additional loader is needed.
-
-### Validate the implementation
-
-```powershell
-npm run typecheck
-npm test
-npm run runtime
-```
-
-The suites exercise audits, scanning, synthetic approvals, safety guards, API access, and evidence handling. Browser tests use an in-memory fixture. They are not live-environment evidence.
-
-### Run a synthetic audit
-
-Paste this PowerShell example from the project root:
-
-```powershell
-@'
-import { auditConfig, auditNames, auditCoverage } from "./audit/index.ts";
-import { FIXTURE_NOTICE, inventory, scan } from "./fixtures/factory.ts";
-
-const inv = inventory();
-const gates = [
-  auditConfig(inv),
-  auditNames(inv),
-  auditCoverage(inv, scan()),
-];
-
-console.log(FIXTURE_NOTICE);
-console.log(JSON.stringify(gates, null, 2));
-if (gates.some(gate => !gate.passed)) process.exitCode = 1;
-'@ | node --input-type=module
-```
-
-This optional library example uses fabricated inventory and scan data from the [fixture factory](./fixtures/factory.ts). It makes no live requests. For a complete persisted synthetic mission, use the cockpit or `npm run dry-run`.
-
-After the synthetic-fixture notice, the result is:
-
-```json
-[
-  { "id": "G1", "passed": true, "failures": [] },
-  { "id": "G2", "passed": true, "failures": [] },
-  { "id": "G3", "passed": true, "failures": [] }
-]
-```
-
-The gates cover different concerns:
-
-| Gate | Check |
-| --- | --- |
-| G1 | Reject wildcard fields, duplicate settings, incomplete inventory, and enabled tables without an eligible allow list. View-based columns require a supported site version and an active public view named `Power Pages Web API Columns`. |
-| G2 | Validate exact setting casing, table logical names, and column logical names; reject unknown or duplicate columns. Entity-set names are not table or attribute logical names. |
-| G3 | Check supplied call sites against enabled tables and allowed columns, including related-table columns and lookup-property normalization; reject unresolved calls and incomplete scans. |
-
-Each audit returns a `Gate` with an ID, a `passed` boolean, and structured `failures`. The [shared types](./core/types.ts) define the contracts. G4-G8 are reserved type identifiers; approval, application, and runtime verification are separately reported phases, not invented passing gates.
+`npm ci` installs [locked dependencies](./package-lock.json). For implementation tests and a programmatic synthetic audit, see the [contributor guide](./CONTRIBUTING.md#testing-changes).
 
 ## Live analysis and manual remediation
 
@@ -175,20 +122,6 @@ If application or verification fails, preserve the outcome, independently inspec
 
 Official references: [enhanced data model](https://learn.microsoft.com/en-us/power-pages/admin/enhanced-data-model), [virtual table considerations](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/virtual-entities/api-considerations-ve), [Power Pages ALM](https://learn.microsoft.com/en-us/power-platform/alm/power-pages/power-pages-solutions), [SPA tools](https://learn.microsoft.com/en-us/power-platform/alm/power-pages/spa-developer-tools), [column permissions](https://learn.microsoft.com/en-us/power-pages/security/column-permissions), and [wildcard migration](https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-pages/migrate-web-api-wildcard).
 
-### Local readiness scorecard
-
-These are conservative engineering assessments, not live qualification results. No category meets the 90-point target.
-
-| Category | Weight | Score | Evidence and remaining gate |
-| --- | ---: | ---: | --- |
-| Discovery | 20% | 60/100 | [Collection tests](./tests/inventory-scanner.test.ts) exercise pagination and denial; [environment assessment tests](./tests/environment.test.ts) exercise incomplete outcomes. An independent, integrated environment-wide inventory and column-control collection are missing. |
-| Analysis | 20% | 65/100 | [Scanner tests](./tests/inventory-scanner.test.ts) cover known callers and unsupported cases. Deployed-release binding and complete source coverage are not established. |
-| Safe application | 25% | 40/100 | [Mission tests](./tests/cockpit.test.ts) confirm live writes are blocked and external reconciliation is separate. There is no qualified approval-bound delivery mechanism or full external drift protection. |
-| Verification | 25% | 40/100 | [Browser tests](./runtime/portal-verification.spec.ts) exercise read-only and ambiguous-mutation guards. Live roles, column controls, journeys and site scope remain unqualified. |
-| Documentation | 10% | 75/100 | This runbook and [contributor guide](./CONTRIBUTING.md) describe local limits and a pilot; the procedures have not been validated by an authorized pilot. |
-
-Weighted readiness: **52.5/100**. Synthetic and mocked checks do not earn live-evidence credit.
-
 **Optional drift watch:** enable **Watch every 30 min** per target in **Connections & sessions**. While the server runs, this performs read-only collection/planning and read-only verification of unchanged configurations. It never approves a plan or runs interactive mutation journeys. Pending changes, exceptions, failures, and cancelled missions pause that target's watch until a new analysis runs.
 
 ### Local storage and credentials
@@ -209,46 +142,25 @@ History, downloaded sources, and private browser sessions live outside the works
 | `COCKPIT_ACCESS_KEY` | Private key of at least 24 characters; otherwise generated per process. |
 | `PAC_PATH` | Full path to official `pac.exe` when it is not on PATH. |
 | `AZURE_CONFIG_DIR` | Explicit CLI profile directory; otherwise the cockpit creates a private profile. |
-| `COCKPIT_DEV=1` | Allow the local Vite development frontend. |
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `npm run typecheck` | Check TypeScript without emitting files. |
+| `& ".\Start PortalScope.cmd"` | Install dependencies when needed, build the cockpit, and start or reopen it locally. |
 | `npm start` | Build and start the private local browser cockpit on port 4173 by default. |
 | `npm run kit -- serve --port 0 --open` | Start a built cockpit on an available loopback port and open the default browser on Windows. |
 | `npm run kit -- open [--data-dir <directory>]` | Verify and reopen the running private instance without memorizing a key or restarting the server. |
-| `npm run build` | Emit backend modules/declarations and build the React frontend under `dist`. |
-| `npm test` | Run Node unit/integration tests; no real environment required. |
-| `npm run runtime` | Run Chromium cockpit and in-memory portal tests; no tenant required. |
 | `npm run browsers:install` | Install Chromium for role capture and browser verification. |
 | `npm run dry-run` | Persist an isolated synthetic mission through planning, simulated approval/application, and verification. |
 | `npm run verify-evidence -- <report.json>` | Check report content integrity, not the current environment or deployment approval. |
-| `node --test tests\audit.test.ts` | Run only the implemented audit tests. |
-| `npm run tdd -- <stage> <red\|green> <test-file> ...` | Record a selected test run as local TDD evidence. See the [TDD workflow](./CONTRIBUTING.md#recording-tdd-evidence). |
 
-For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:\private\power-pages-state"` after building. For frontend development, start the backend with `COCKPIT_DEV=1` and run `npm run dev` in a separate terminal.
-
-## Project layout
-
-| Location | Responsibility |
-| --- | --- |
-| [core/types.ts](./core/types.ts) | Inventory, scan, call-site, finding, and gate contracts; shared helpers. |
-| [audit/](./audit/) | Implemented configuration, naming, and coverage audits. |
-| [inventory/](./inventory/) | Website-model detection, view parsing, and read-only Dataverse client. |
-| [scanner/](./scanner/) | AST source-to-call-site analysis and explicit unresolved findings. |
-| [cockpit/](./cockpit/) | Mission orchestration, collection/planning, synthetic application, private state, runtime checks, and server. |
-| [cockpit/ui/](./cockpit/ui/) | React dashboard, source review, approvals, sessions, journeys, and evidence downloads. |
-| [runtime/](./runtime/) | Playwright configuration, UI tests, and isolated portal verification fixtures. |
-| [cli.ts](./cli.ts) | Server, synthetic mission, and evidence-verification commands. |
-| [fixtures/factory.ts](./fixtures/factory.ts) | Isolated synthetic inventories and call sites. |
-| [tests/](./tests/) | Node suites and mocked Dataverse integration tests. |
-| [tools/tdd.mjs](./tools/tdd.mjs) | Red/green runner with log hashes and run history. |
-| [evidence/tdd/](./evidence/tdd/) | Local generated TDD logs and history; ignored by Git. |
+For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:\private\power-pages-state"` after building.
 
 ## Troubleshooting
 
+- **Setup fails:** check access to the configured npm registry and read the error in the launcher window before retrying.
+- **Chromium is unavailable:** synthetic training does not need it. For browser verification, resolve the reported issue and run `npm run browsers:install`.
 - **TypeScript fails to run directly:** check `node --version` against the declared engine range and rerun `npm ci` if dependencies are missing.
 - **Tab locked or access key lost:** use the [local reopen command](#recover-a-locked-tab) with the same state directory; do not delete or edit the lock file to bypass access checks.
 - **Collection cannot authenticate:** sign in to the cockpit's Azure CLI profile and confirm Dataverse access in the selected tenant.
@@ -258,6 +170,7 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 - **Application verification incomplete:** add role sessions, feature journeys, and suitable test records, then verify again.
 - **Source/setting changed after approval:** recollect; do not transfer approvals/reviews to changed inputs.
 - **Port occupied:** choose another port; never terminate an unrelated process.
-- **TDD says evidence is append-only:** choose a new stage identifier rather than overwriting an existing log.
 
-For implementation conventions, test selection, evidence handling, and pull-request expectations, see [CONTRIBUTING.md](./CONTRIBUTING.md).
+## Contributing
+
+See the [contributor guide](./CONTRIBUTING.md) for development, design, testing, and project layout.
