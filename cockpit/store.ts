@@ -8,6 +8,26 @@ import type { Journey, Mission, RoleProfile, Target } from "./types.ts";
 import { administrativeInventoryRecordSchema, environmentAssessmentRecordSchema } from "./register.ts";
 import type { AdministrativeInventoryRecord, EnvironmentAssessmentRecord } from "./register.ts";
 
+export interface HistoryDiagnostic {
+  missionId: string;
+  filename: string;
+  code: "INVALID_JSON" | "INVALID_SCHEMA" | "ID_MISMATCH" | "MISSING_RECORD";
+  message: string;
+}
+
+class HistoryRecordError extends Error {
+  readonly diagnostic: HistoryDiagnostic;
+  constructor(diagnostic: HistoryDiagnostic) {
+    super(diagnostic.message);
+    this.diagnostic = diagnostic;
+  }
+}
+
+function historyDiagnostic(id: string, code: HistoryDiagnostic["code"]): HistoryDiagnostic {
+  return { missionId: id, filename: `${id}.json`, code,
+    message: `Historical mission ${id} is unavailable (${code}). History is incomplete; original evidence must be inspected before environment assessment.` };
+}
+
 export function defaultDataDirectory(root: string): string {
   const workspace = createHash("sha256").update(resolve(root)).digest("hex").slice(0, 16);
   return join(process.env.LOCALAPPDATA ?? join(homedir(), ".local", "share"), "PowerPagesCockpit", workspace);
@@ -17,6 +37,8 @@ export class Store {
   readonly directory: string;
   private cache = new Map<string, { modified: number; mission: Mission }>();
   private administrativeWrite: Promise<void> = Promise.resolve();
+  private targetWrite: Promise<void> = Promise.resolve();
+  private damagedHistory: HistoryDiagnostic[] = [];
   constructor(directory: string) {
     this.directory = resolve(directory);
     if (this.directory === parse(this.directory).root || this.directory === resolve(homedir())) {
@@ -53,10 +75,15 @@ export class Store {
     });
   }
   async saveTarget(target: Target): Promise<void> {
-    const targets = await this.targets();
-    const index = targets.findIndex(row => row.id === target.id);
-    if (index < 0) targets.push(target); else targets[index] = target;
-    await this.write("targets.json", targets);
+    const operation = this.targetWrite.then(async () => {
+      const targets = await this.targets();
+      const index = targets.findIndex(row => row.id === target.id);
+      if (index < 0) targets.push(target); else targets[index] = target;
+      await this.write("targets.json", targets);
+    });
+    // A failed save must reject its caller without poisoning the next queued save.
+    this.targetWrite = operation.catch(() => {});
+    await operation;
   }
   async administrativeInventories(): Promise<AdministrativeInventoryRecord[]> {
     const value = await this.read("administrative-inventories.json");
@@ -91,10 +118,32 @@ export class Store {
   }
   async missions(): Promise<Mission[]> {
     const names = await readdir(join(this.directory, "missions"));
-    const missions = await Promise.all(names.filter(name => /^[a-f0-9-]{36}\.json$/.test(name))
-      .map(name => this.mission(name.slice(0, -5))));
+    const diagnostics: HistoryDiagnostic[] = [];
+    const missions = await Promise.all(names.filter(name => name.endsWith(".json"))
+      .map(async name => {
+        const id = name.slice(0, -5);
+        if (!z.string().uuid().safeParse(id).success) {
+          // Read first so permissions and I/O failures remain explicit even for invalid filenames.
+          await readFile(join(this.directory, "missions", name), "utf8");
+          diagnostics.push(historyDiagnostic(id, "INVALID_SCHEMA"));
+          return undefined;
+        }
+        try {
+          const mission = await this.mission(id);
+          if (!mission) diagnostics.push(historyDiagnostic(id, "MISSING_RECORD"));
+          return mission;
+        } catch (error) {
+          if (!(error instanceof HistoryRecordError)) throw error;
+          diagnostics.push(error.diagnostic);
+          return undefined;
+        }
+      }));
+    this.damagedHistory = diagnostics.sort((a, b) => a.filename.localeCompare(b.filename));
     return missions.filter((row): row is Mission => row !== undefined)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  historyDiagnostics(): HistoryDiagnostic[] {
+    return this.damagedHistory.map(row => ({ ...row }));
   }
   async mission(id: string): Promise<Mission | undefined> {
     z.string().uuid().parse(id);
@@ -107,10 +156,17 @@ export class Store {
     }
     const cached = this.cache.get(id);
     if (cached?.modified === modified) return cached.mission;
-    const value = await this.read(join("missions", `${id}.json`));
+    let value: unknown;
+    try { value = await this.read(join("missions", `${id}.json`)); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new HistoryRecordError(historyDiagnostic(id, "INVALID_JSON"));
+    }
     if (value === undefined) return undefined;
-    const mission = missionSchema.parse(value);
-    if (mission.id !== id) throw new Error("Stored mission ID does not match its filename.");
+    const parsed = missionSchema.safeParse(value);
+    if (!parsed.success) throw new HistoryRecordError(historyDiagnostic(id, "INVALID_SCHEMA"));
+    const mission = parsed.data;
+    if (mission.id !== id) throw new HistoryRecordError(historyDiagnostic(id, "ID_MISMATCH"));
     this.cache.set(id, { modified, mission });
     return mission;
   }

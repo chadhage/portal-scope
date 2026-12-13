@@ -11,6 +11,14 @@ Use the [support matrix](./support-matrix.md), [operator runbook](./operator-run
 - [ ] Record pilot environment and org/site IDs, hostnames, data model, traditional/SPA type, acquisition path, authorization model (including preview status), actual supported site version and production classification. Labels supplied by the operator are declarations requiring corroboration.
 - [ ] Define separately approved nonproduction mutation scope, isolated records and cleanup; production validation is read-only. Exclude no site silently.
 
+### Before pulling live MUST DO cards
+
+For DIS-02, the owner must approve a dated scope record identifying the organization/environment, named authorized administrator and independent reviewer, supported site/model/acquisition/authorization combinations, inclusion rules and exclusions. Keep that record and its approval reference in the approved private evidence location. A local implementation agent cannot approve the scope or infer tenant access from repository access.
+
+DIS-03 and ANA-01 need that approved scope and authorized access to administrative inventory and actual site source respectively. DEL-01 and VER-04 additionally need a nonproduction target and approved test identities. Any delivery or mutation needs its own organizational approval; production qualification remains read-only. A missing permission, identity, source or approval keeps the dependent card **To do**, with the next owner action recorded.
+
+OPS-03 separately requires the owner's actual license/distribution decision and a confirmed private reporting route. Do not invent terms or contacts. OPS-04 needs a frozen candidate revision and its own clean Windows CI evidence; a green run on an earlier revision does not accept new changes.
+
 ## Script A — independent clean-Windows operator (C11)
 
 Use a first-time business operator on a clean Windows machine without the maintainer's Node packages, CLI profiles, browser sessions, state, build or undocumented assistance. Run both a Git clone and **Download ZIP → Extract All** path. Record which prerequisite setup required approved internet/software distribution.

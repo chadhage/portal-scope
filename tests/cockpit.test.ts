@@ -186,7 +186,8 @@ class ProbeRuntime extends Runtime {
     return [{ name: "Injected test transport", profile: "Synthetic test profile", status: "PASS", message: "Not live tenant evidence." }];
   }
 }
-async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWildcard = false, runtimeFactory?: (store: Store) => Runtime) {
+async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWildcard = false, runtimeFactory?: (store: Store) => Runtime,
+  cacheRetryDelay: (milliseconds: number) => Promise<void> = async () => {}) {
   const root = await directory(t);
   const sourcePath = join(root, "site");
   await mkdir(sourcePath);
@@ -205,6 +206,8 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
   const roleId = randomUUID();
   const writes: { id: string; value: string; etag: string | null }[] = [];
   let failSecond = false;
+  let failReadBack = false;
+  let roleName = "Synthetic reader";
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const path = decodeURIComponent(url.pathname).replace("/api/data/v9.2/", "");
@@ -239,10 +242,11 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
         IsActivity: false, IsCustomEntity: name.startsWith("fixture_") });
     }
     if (path.startsWith("adx_websites(")) return Response.json({ adx_websiteid: target.siteId });
+    if (path === "adx_sitesettings" && failReadBack) throw new Error("Fixture final read-back unavailable");
     if (path === "adx_sitesettings") return Response.json({ value: settings.map(row => ({
       adx_sitesettingid: row.id, adx_name: row.name, adx_value: row.value, "@odata.etag": row.etag,
     })) });
-    if (path === "adx_webroles") return Response.json({ value: [{ adx_webroleid: roleId, adx_name: "Synthetic reader", adx_authenticatedusersrole: true }] });
+    if (path === "adx_webroles") return Response.json({ value: [{ adx_webroleid: roleId, adx_name: roleName, adx_authenticatedusersrole: true }] });
     if (path === "adx_entitypermissions") return Response.json({ value: [{
       adx_entitypermissionid: "synthetic-permission", adx_name: "Synthetic read", adx_entityname: "fixture_order", adx_read: true,
       adx_entitypermission_webrole: [{ adx_webroleid: roleId }],
@@ -251,9 +255,11 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
   };
   const store = new Store(join(root, "state")); await store.initialize(); await store.saveTarget(target);
   const engine = new Engine(store, runtimeFactory?.(store) ?? new ProbeRuntime(store), {
-    fetcher, credential: { getToken: async () => ({ token: "synthetic-test-token" }) }, cacheRetryDelay: async () => {},
+    fetcher, credential: { getToken: async () => ({ token: "synthetic-test-token" }) }, cacheRetryDelay,
   });
-  return { engine, store, target, settings, writes, sourcePath, fixtureInventory: fixture, failSecond: () => { failSecond = true; } };
+  return { engine, store, target, settings, writes, sourcePath, fixtureInventory: fixture,
+    failSecond: () => { failSecond = true; }, failReadBack: () => { failReadBack = true; },
+    driftSecurity: () => { roleName = "Changed reader"; } };
 }
 
 test("live approval is disabled before any credentials or settings write", async t => {
@@ -343,6 +349,118 @@ test("engine cache retry retains unverified release/security coverage through re
   assert.equal(exported.verification?.runtime.find(row => row.name === "Release and security coverage")?.status, "UNVERIFIED");
   assert.ok(exported.exportEvidence?.missingDimensions.includes("provenance"));
   assert.ok(exported.exportEvidence?.missingDimensions.includes("columnSecurity"));
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("cache retry invalidates passing probes after final snapshot drift or failed read-back", async t => {
+  for (const drift of ["reversion", "sibling", "security", "source", "failed read-back"] as const) {
+    await t.test(drift, async t => {
+      let probes = 0;
+      let changeDuringProbe: () => Promise<void>;
+      class RetryRuntime extends Runtime {
+        override async verify(): Promise<RuntimeCheck[]> {
+          probes++;
+          if (probes === 1) await changeDuringProbe();
+          return [{ name: "GET cache probe", profile: "Fixture reader", status: probes === 1 ? "FAIL" : "PASS",
+            httpStatus: probes === 1 ? 400 : 200, message: probes === 1 ? "Attribute not enabled" : "Cache refreshed" }];
+        }
+      }
+      const fixture = await liveFixture(t, false, store => new RetryRuntime(store));
+      const created = await fixture.engine.create(fixture.target);
+      const planned = await fixture.engine.wait(created.id);
+      assert.ok(planned.plan);
+      for (const change of planned.plan.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+      changeDuringProbe = async () => {
+        if (drift === "reversion") fixture.settings.find(row => row.id === planned.plan!.changes[0]!.settingId)!.value = "*";
+        if (drift === "sibling") fixture.settings.find(row => row.name === "Webapi/fixture_order/enabled")!.value = "false";
+        if (drift === "security") fixture.driftSecurity();
+        if (drift === "source") await writeFile(join(fixture.sourcePath, "site.js"), `${syntheticSource}\n// changed source`);
+        if (drift === "failed read-back") fixture.failReadBack();
+      };
+      await fixture.engine.verifyExternal(created.id, planned.plan.hash, true, "External settings-only application completed");
+      await fixture.engine.wait(created.id);
+      const reloaded = await new Store(fixture.store.directory).mission(created.id);
+      assert.ok(reloaded);
+      assert.equal(probes, 2);
+      assert.equal(reloaded.status, "FAILED");
+      assert.ok(reloaded.verification?.invalidatedAt);
+      assert.equal(reloaded.verification.dimensions?.configuration.status, "UNKNOWN");
+      assert.equal(reloaded.verification.complete, false);
+      assert.equal(reloaded.verification.runtime.some(row => row.name === "GET cache probe" && row.status === "PASS"), false);
+      if (drift === "reversion" || drift === "failed read-back") assert.equal(reloaded.verification.readBackPassed, false);
+      if (drift === "failed read-back") {
+        assert.match(reloaded.error ?? "", /adx_sitesettings failed: network error or request timeout/);
+        assert.equal(reloaded.external?.outcome?.state, "UNKNOWN");
+      }
+      if (drift === "security") assert.equal(reloaded.verification.securityUnchanged, false);
+      assert.equal(reloaded.applied.length, 0);
+      assert.equal(fixture.writes.length, 0);
+    });
+  }
+});
+
+test("cache retry exhaustion stays failed without replaying configured journey or mutation evidence", async t => {
+  let clock = Date.now(), probes = 0;
+  t.mock.method(Date, "now", () => clock);
+  const journey: RuntimeCheck = { name: "Feature [journey:profile:one]", profile: "Fixture reader", status: "PASS", message: "Observed once" };
+  const mutation: RuntimeCheck = { name: "POST [mutation:profile:one]", profile: "Fixture reader", status: "UNVERIFIED", message: "Not attributed" };
+  class RetryRuntime extends Runtime {
+    override async verify(_target: Target, _inv: Parameters<Runtime["verify"]>[1], _scan: Parameters<Runtime["verify"]>[2],
+      _profiles: Parameters<Runtime["verify"]>[3], _journeys: Parameters<Runtime["verify"]>[4], readOnly = false): Promise<RuntimeCheck[]> {
+      probes++;
+      if (probes > 1) assert.equal(readOnly, true);
+      return [{ name: "GET cache probe", profile: "Fixture reader", status: "FAIL", httpStatus: 400, message: "Attribute not enabled" },
+        ...(probes === 1 ? [journey, mutation] : [])];
+    }
+  }
+  const fixture = await liveFixture(t, false, store => new RetryRuntime(store), async milliseconds => { clock += milliseconds; });
+  const created = await fixture.engine.create(fixture.target);
+  const planned = await fixture.engine.wait(created.id);
+  assert.ok(planned.plan);
+  for (const change of planned.plan.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+  await fixture.engine.verifyExternal(created.id, planned.plan.hash, true, "External settings-only application completed");
+  const result = await fixture.engine.wait(created.id);
+  assert.equal(probes, 32);
+  assert.equal(result.status, "FAILED");
+  assert.equal(result.verification?.complete, false);
+  assert.deepEqual(result.verification?.runtime.filter(row => /\[(journey|mutation):/.test(row.name)), [journey, mutation]);
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("unchanged cache retry preserves configured journey evidence with a fresh read-back binding", async t => {
+  let probes = 0;
+  const profileId = randomUUID(), journeyId = randomUUID();
+  const journey: RuntimeCheck = { name: `Feature [journey:${profileId}:${journeyId}]`, profile: "Fixture reader", status: "PASS", message: "Observed once" };
+  const mutation: RuntimeCheck = { name: `POST [mutation:${profileId}:one]`, profile: "Fixture reader", status: "UNVERIFIED", message: "Not attributed" };
+  class RetryRuntime extends Runtime {
+    override async verify(_target: Target, _inv: Parameters<Runtime["verify"]>[1], _scan: Parameters<Runtime["verify"]>[2],
+      profiles: Parameters<Runtime["verify"]>[3], journeys: Parameters<Runtime["verify"]>[4], readOnly = false): Promise<RuntimeCheck[]> {
+      probes++;
+      assert.equal(readOnly, true);
+      assert.equal(profiles[0]?.id, profileId);
+      assert.equal(journeys[0]?.id, journeyId);
+      return [{ name: "GET cache probe", profile: "Fixture reader", status: probes === 1 ? "FAIL" : "PASS",
+        httpStatus: probes === 1 ? 400 : 200, message: probes === 1 ? "Attribute not enabled" : "Cache refreshed" },
+        ...(probes === 1 ? [journey, mutation] : [])];
+    }
+  }
+  const fixture = await liveFixture(t, false, store => new RetryRuntime(store));
+  await fixture.store.saveProfile({ id: profileId, targetId: fixture.target.id, name: "Fixture reader",
+    roleIds: [], anonymous: true, status: "ANONYMOUS" });
+  await fixture.store.saveJourney({ id: journeyId, targetId: fixture.target.id, profileId, name: "Feature",
+    isolatedNonproductionData: true, steps: [{ action: "goto", path: "/feature" }, { action: "visible", selector: "#feature-result" }] });
+  const created = await fixture.engine.create(fixture.target);
+  const planned = await fixture.engine.wait(created.id);
+  assert.ok(planned.plan);
+  for (const change of planned.plan.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+  await fixture.engine.verifyExternal(created.id, planned.plan.hash, true, "External settings-only application completed");
+  const result = await fixture.engine.wait(created.id);
+  assert.equal(probes, 2);
+  assert.equal(result.status, "CONFIG_VERIFIED");
+  assert.equal(result.verification?.dimensions?.configuration.status, "PASS");
+  assert.equal(result.verification?.invalidatedAt, undefined);
+  assert.equal(result.verification?.complete, false);
+  assert.deepEqual(result.verification?.runtime.filter(row => /\[(journey|mutation):/.test(row.name)), [journey, mutation]);
   assert.equal(fixture.writes.length, 0);
 });
 

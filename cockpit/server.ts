@@ -181,6 +181,7 @@ export async function startCockpit(options: ServerOptions) {
             targets: await store.targets(), missions: (history === "all" ? missions : missions.slice(0, 50)).map(summarize),
             profiles: await store.profiles(), journeys: await store.journeys(),
             capabilities: [...tools, await engine.runtime.capability()],
+            historyDiagnostics: store.historyDiagnostics(),
           });
         }
         if (path === "/api/sites" && request.method === "POST") {
@@ -200,15 +201,26 @@ export async function startCockpit(options: ServerOptions) {
           return json(response, 201, record);
         }
         if (path === "/api/environment-assessments" && request.method === "GET") {
-          return json(response, 200, { records: (await store.environmentAssessments()).map(assessmentView) });
+          await store.missions();
+          const historyDiagnostics = store.historyDiagnostics();
+          return json(response, 200, { records: (await store.environmentAssessments()).map(record => ({
+            ...assessmentView(record), historyDiagnostics,
+            ...(historyDiagnostics.length ? { notice: "History is incomplete: damaged or missing missions are unavailable. Historical snapshots cannot establish current evidence completeness or environment sign-off." } : {}),
+          })), historyDiagnostics,
+          notice: historyDiagnostics.length ? "History is incomplete; inspect original mission records before environment assessment." :
+            "Historical snapshots do not establish current evidence completeness or environment sign-off." });
         }
         if (path === "/api/environment-assessments" && request.method === "POST") {
           const input = z.object({ administrativeInventoryId: uuid }).strict().parse(await body(request));
           const administrative = (await store.administrativeInventories()).find(record => record.id === input.administrativeInventoryId);
           if (!administrative) throw new OperationError("Administrative inventory snapshot not found.", 404);
+          const missions = await store.missions();
+          if (store.historyDiagnostics().length) {
+            throw new OperationError("Mission history is incomplete: damaged or missing records must be inspected before creating a registered environment assessment.", 409);
+          }
           const record = {
             id: randomUUID(), createdAt: new Date().toISOString(), administrativeInventoryId: administrative.id,
-            ...registeredAssessmentInput(administrative, await store.targets(), await store.missions()),
+            ...registeredAssessmentInput(administrative, await store.targets(), missions),
           };
           await store.saveEnvironmentAssessment(record);
           return json(response, 201, assessmentView(record));

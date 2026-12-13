@@ -1,11 +1,14 @@
 import { test, expect } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { build } from "vite";
 import { runningCockpit, startCockpit } from "../cockpit/server.ts";
 import { calculateBuildId } from "../cockpit/vite.config.ts";
 import { missionSchema, summarize } from "../cockpit/types.ts";
 import type { Mission } from "../cockpit/types.ts";
+import { Store } from "../cockpit/store.ts";
 
 let cockpit: Awaited<ReturnType<typeof startCockpit>>;
 let directory = "";
@@ -18,6 +21,59 @@ test.afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 const headers = () => ({ Authorization: `Bearer ${cockpit.accessKey}` });
+
+test("corrupt history remains visibly incomplete without hiding valid registered runs", async ({ page }) => {
+  const root = await mkdtemp(resolve(".history-ui-"));
+  let isolated: Awaited<ReturnType<typeof startCockpit>> | undefined;
+  try {
+    // Build only into this test's private root; never replace a running cockpit's assets.
+    await build({ configFile: resolve("cockpit", "vite.config.ts"), logLevel: "silent",
+      build: { outDir: join(root, "dist", "ui"), emptyOutDir: true } });
+    await copyFile(resolve("DISCLAIMER.md"), join(root, "DISCLAIMER.md"));
+    const dataDirectory = join(root, "data");
+    const store = new Store(dataDirectory);
+    await store.initialize();
+    const target = {
+      id: randomUUID(), name: "Resilient registered target", environment: "uat" as const,
+      orgUrl: "https://fixture.crm.dynamics.com", siteUrl: "https://fixture.powerappsportals.com",
+      siteId: randomUUID(), dataModel: "standard" as const, sourceMode: "local" as const,
+      sourcePath: root, credential: "azure-cli" as const, monitorMinutes: 0,
+      createdAt: "2026-12-12T00:00:00.000Z",
+    };
+    await store.saveTarget(target);
+    await store.saveMission({
+      id: randomUUID(), target, mode: "live", status: "READY", phase: "plan",
+      createdAt: target.createdAt, updatedAt: target.createdAt,
+      events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
+    });
+    const damagedId = randomUUID();
+    await writeFile(join(dataDirectory, "missions", `${damagedId}.json`), "{broken");
+    isolated = await startCockpit({ root, port: 0, dataDirectory, toolCapabilities: [] });
+    await page.goto(`${isolated.origin}/#key=${isolated.accessKey}`);
+    const warning = page.getByRole("alert").filter({ hasText: "Mission history is incomplete" });
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText(`${damagedId}.json`);
+    const register = page.locator("section").filter({ has: page.getByRole("heading", { name: "Registered-target environment register" }) });
+    await expect(register).toContainText("HISTORY INCOMPLETE");
+    await expect(register).toContainText("Resilient registered target");
+    await expect(register).toContainText("Available record: READY");
+    await page.route("**/api/missions/*", route => route.fulfill({
+      status: 500, contentType: "application/json",
+      body: JSON.stringify({ error: "Selected historical mission is unavailable." }),
+    }));
+    await register.getByRole("button", { name: "Inspect latest evidence" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Operation needs attention" })).toContainText("Selected historical mission is unavailable.");
+    await expect(warning).toBeVisible();
+    await page.getByRole("button", { name: "Mission history", exact: true }).first().click();
+    await expect(warning).toBeVisible();
+    await page.reload();
+    await expect(warning).toBeVisible();
+  } finally {
+    await isolated?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 async function synthetic(blockedExample = false): Promise<Mission> {
   const response = await fetch(`${cockpit.origin}/api/missions`, {
     method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: JSON.stringify({ synthetic: true, blockedExample }),
@@ -273,7 +329,7 @@ test("keyboard users can inspect registered scope and submit only a mock externa
   const planned = await synthetic();
   const live: Mission = { ...planned, mode: "live", status: "READY" };
   await page.route("**/api/state?history=all", route => route.fulfill({ json: {
-    targets: [live.target], missions: [summarize(live)], profiles: [], journeys: [], capabilities: [],
+    targets: [live.target], missions: [summarize(live)], profiles: [], journeys: [], capabilities: [], historyDiagnostics: [],
   } }));
   await page.route(`**/api/missions/${live.id}`, route => route.fulfill({ json: live }));
   await page.route("**/external-verify", route => route.fulfill({ status: 202, json: live }));

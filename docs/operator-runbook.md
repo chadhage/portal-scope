@@ -59,6 +59,7 @@ Exact tenant security-role names, table privileges, field access, service-princi
 
 ## 6. Verify behavior and disposition gaps
 
+- Before a live verification verdict, the engine recollects settings and metadata and rescans the local source, including after cache retries. Material drift or failed final read-back invalidates the affected runtime claims; recollect and review again rather than trusting an earlier passing probe. This is a point-in-time read-only check, not an atomic guarantee or independent deployed-source attestation.
 - Inspect all five **Verification dimensions**. Unchanged collected role/table metadata is not complete column-security or effective-access proof. Legacy missing snapshots remain unknown.
 - Independently corroborate each actual role/identity and record/column scope. Record allow **and deny** evidence, successful feature-specific journeys, and all unvisited branches.
 - Production verification is **read-only**. Normal mission flows do not authorize runtime mutations. Any nonproduction CRUD test requires separate approval, isolated records and cleanup; production navigation/assertions do not establish nonproduction CRUD coverage.
@@ -87,6 +88,8 @@ The default private directory is `%LOCALAPPDATA%\PowerPagesCockpit\<workspace-ha
 Storage requests restrictive file modes, but this is **not application-level encryption** or proof of Windows ACL isolation. Use an approved private local directory, verified OS access controls and encrypted storage. Avoid synced/public folders, shared accounts and screen captures of private launch URLs. Do not place secrets in source reviews or journey fill steps.
 
 ### Retention and sanitization
+
+Damaged historical mission JSON, schema-invalid records, identity mismatches and records lost during a history scan are reported as incomplete history. Valid missions remain available, while the cockpit displays a persistent warning and refuses new registered environment assessments until the damage is resolved. Original damaged bytes are not deleted or rewritten by recovery. Preserve and inspect the named files privately; only restore a record from trusted evidence, then refresh or restart to rescan. Filesystem access failures remain errors, not empty history. Do not delete evidence just to clear the warning or treat an older available run as the latest actual run.
 
 There is no automatic retention schedule, garbage collection, secure erase guarantee or universal session-expiry indicator. The data owner must approve a retention period and owner, including downloaded reports, browser downloads, test traces/screenshots, terminal history, backups and any external approval system.
 

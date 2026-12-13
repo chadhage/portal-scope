@@ -5,7 +5,7 @@ import {
   journeyDtoSchema, journeySchema, missionSchema as baseMissionSchema, profileSchema, sitesSchema, stateSchema,
   summarize, targetInputSchema, targetSchema,
 } from "../types.ts";
-import type { CockpitState, Mission, Phase, Target } from "../types.ts";
+import type { Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
 import { columnSecuritySchema, sourceProvenanceSchema } from "../../core/qualification.ts";
 
@@ -13,6 +13,12 @@ const missionSchema = baseMissionSchema.and(z.object({
   inventory: z.object({ columnSecurity: columnSecuritySchema.optional() }).optional(),
   scan: z.object({ provenance: sourceProvenanceSchema.optional() }).optional(),
 }));
+const cockpitStateSchema = stateSchema.and(z.object({
+  historyDiagnostics: z.array(z.object({
+    missionId: z.string(), filename: z.string(), code: z.string(), message: z.string(),
+  })),
+}));
+type CockpitState = z.infer<typeof cockpitStateSchema>;
 
 declare const __PORTALSCOPE_BUILD__: string;
 
@@ -166,6 +172,8 @@ function RegisteredTargets({ state, mission, open }: { state: CockpitState | nul
   const inspected = rows.filter(row => row.detail?.inventory?.columnSecurity).length;
   return <Panel title="Registered-target environment register" subtitle="Registered-only scope, not independent administrative discovery or authoritative sign-off.">
     <div className="panel-body">
+      {!!state?.historyDiagnostics.length && <p><strong>HISTORY INCOMPLETE.</strong> Damaged or missing records are excluded below.
+        The latest available run may not be the latest actual run; these counts cannot establish complete or clean environment evidence.</p>}
       <p>Denominator: <strong>{total} registered targets</strong>. Organization, environment and hostname are operator declarations; unregistered sites are outside this register.</p>
       <p className="small muted">History scope: all stored mission summaries via /api/state?history=all, registered targets only.
         The latest updated stored live run per target is shown; synthetic runs are excluded. Deleted or never-collected evidence is unavailable.
@@ -180,7 +188,9 @@ function RegisteredTargets({ state, mission, open }: { state: CockpitState | nul
     <div className="table-wrap"><table><thead><tr><th>Registered scope</th><th>Latest stored live run</th><th>Evidence limits</th><th>Action</th></tr></thead><tbody>
       {rows.map(({ target, latest, history, detail }) => <tr key={target.id}>
         <td><strong>{target.name}</strong><p>{target.orgUrl}</p><Badge value={target.environment} /><p>{target.siteUrl}</p><code>{target.siteId}</code></td>
-        <td><Badge value={latest?.status ?? "MISSING / UNAVAILABLE"} /><p>{history.length} stored live run(s)</p></td>
+        <td><Badge value={state?.historyDiagnostics.length ? "HISTORY INCOMPLETE" : latest?.status ?? "MISSING / UNAVAILABLE"} />
+          {state?.historyDiagnostics.length ? <p>Available record: {latest?.status ?? "MISSING / UNAVAILABLE"}</p> : null}
+          <p>{history.length} available stored live run(s)</p></td>
         <td><p>Column controls: {detail?.inventory?.columnSecurity?.status ?? "UNKNOWN / detail not available"}</p>
           <p>Source support: {detail?.scan ? detail.scan.errors.length || detail.scan.calls.some(call => call.status !== "RESOLVED" || call.reasons.length)
             ? "Incomplete / unsupported inputs require review" : "No recorded scan errors; not proof of full source support" : "UNKNOWN / no selected scan"}</p>
@@ -243,9 +253,15 @@ export function App() {
     const load = async () => {
       if (document.visibilityState === "hidden") return;
       try {
-        const [next, detail] = await Promise.all([api("/state?history=all", stateSchema),
+        const [next, detail] = await Promise.allSettled([api("/state?history=all", cockpitStateSchema),
           selectedId ? api(`/missions/${selectedId}`, missionSchema) : Promise.resolve(null)]);
-        if (alive) { setState(next); setMission(detail); }
+        if (next.status === "rejected") throw next.reason;
+        if (alive) setState(next.value);
+        if (detail.status === "rejected") {
+          if (alive) setMission(null);
+          throw detail.reason;
+        }
+        if (alive) setMission(detail.value);
       } catch (failure) {
         if (alive) {
           setError(failure instanceof Error ? failure.message : String(failure));
@@ -352,6 +368,12 @@ export function App() {
         <p>This mission uses fabricated metadata and code. Applying its plan is a simulation and never changes a Power Pages environment.</p></div></div>}
       {mission?.mode === "live" && !["history", "setup"].includes(tab) && <div className="banner warning"><Icon name="shield" /><div><strong>LIVE BATCH / MANUAL ONLY</strong>
         <p>This cockpit does not apply live settings changes. Historical statuses are scoped evidence, not authoritative sign-off.</p></div></div>}
+      {!!state?.historyDiagnostics.length && <div className="banner error" role="alert"><Icon name="alert" /><div>
+        <strong>Mission history is incomplete</strong>
+        <p>{state.historyDiagnostics.length} damaged or missing record(s). Valid history remains available; registered environment assessment is blocked.
+          Inspect the original files in private cockpit storage; no damaged evidence has been changed.</p>
+        <ul>{state.historyDiagnostics.map(row => <li key={row.filename}><code>{row.filename}</code>: {row.code}</li>)}</ul>
+      </div></div>}
       {mission?.error && !["history", "setup"].includes(tab) && <div className="banner error"><Icon name="alert" /><div><strong>Mission did not complete</strong><p>{mission.error}</p></div></div>}
 
       {["overview", "setup"].includes(tab) && <RegisteredTargets state={state} mission={mission} open={id => { setSelectedId(id); setTab("overview"); }} />}

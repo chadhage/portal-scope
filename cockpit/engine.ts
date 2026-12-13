@@ -84,6 +84,16 @@ export class Engine {
         error instanceof Error && error.name === "AbortError" && mission.phase !== "apply");
       mission.status = cancelled ? "CANCELLED" : "FAILED";
       const message = redact(cancelled ? new MissionCancelled().message : error instanceof Error ? error.message : String(error));
+      if (mission.mode === "live" && mission.phase === "verify") {
+        const checkedAt = new Date().toISOString();
+        if (mission.external && mission.plan) mission.external.outcome = reconcileExternal(mission.plan.changes);
+        mission.verification = {
+          ...mission.verification, checkedAt, scope: mission.verification?.scope ?? "read-only",
+          readBackPassed: false, securityUnchanged: false, gates: [], runtime: [releaseSecurityWarning()],
+          complete: false, invalidatedAt: checkedAt, invalidationReasons: [message],
+        };
+        mission.verification.dimensions = scopedDimensions(mission, mission.verification);
+      }
       if (cancelled) { mission.warnings.push(message); delete mission.error; }
       else { mission.error = message; console.error(JSON.stringify({ mission: mission.id, phase: mission.phase, error: message })); }
       await this.event(mission, mission.phase, message, cancelled ? "warning" : "error");
@@ -360,6 +370,7 @@ export class Engine {
   private async verifyMission(mission: Mission, readOnly = true): Promise<void> {
     this.checkStop(mission);
     if (!mission.inventory || !mission.scan || !mission.plan) throw new OperationError("Verification evidence is incomplete.");
+    const baseline = mission.inventory, originalScan = mission.scan, plan = mission.plan;
     mission.status = "VERIFYING";
     await this.event(mission, "verify", "Reading back configuration and checking static gates, permission drift, and the configured runtime scope.");
     if (mission.mode === "live" && !await sourceUnchanged(mission.scan)) throw new OperationError("Source changed before verification. Recollect.");
@@ -367,27 +378,33 @@ export class Engine {
       mission.external.outcome = reconcileExternal(mission.plan.changes);
       await this.store.saveMission(mission);
     }
-    const inv: Inventory = mission.mode === "synthetic" ? mission.inventory : (await this.collectTarget(mission)).inventory;
-    const scan: Scan = reviewCalls(mission.scan, mission.resolutions, mission.target);
-    const outcome = reconcileExternal(mission.plan.changes, inv);
-    if (mission.external) mission.external.outcome = outcome;
-    const observedScan = mission.mode === "synthetic" ? mission.scan : await readSource(mission.scan.sourceRoot, inv.tables);
+    let inv: Inventory = mission.mode === "synthetic" ? mission.inventory : (await this.collectTarget(mission)).inventory;
+    let scan: Scan = reviewCalls(mission.scan, mission.resolutions, mission.target);
+    let observedScan = mission.mode === "synthetic" ? mission.scan : await readSource(mission.scan.sourceRoot, inv.tables);
     if (mission.scan.provenance) observedScan.provenance = mission.scan.provenance;
-    const expected = structuredClone(mission.inventory);
-    for (const change of mission.plan.changes) {
-      const row = expected.settings.find(setting => setting.id === change.settingId);
-      const observed = inv.settings.find(setting => setting.id === change.settingId);
-      if (row) {
-        row.value = change.after;
-        if (observed?.etag) row.etag = observed.etag; else delete row.etag;
+    const matchesExpectedSnapshot = () => {
+      const expected = structuredClone(baseline);
+      for (const change of plan.changes) {
+        const row = expected.settings.find(setting => setting.id === change.settingId);
+        const observed = inv.settings.find(setting => setting.id === change.settingId);
+        if (row) {
+          row.value = change.after;
+          if (observed?.etag) row.etag = observed.etag; else delete row.etag;
+        }
       }
-    }
+      const provenance = observedScan.provenance;
+      return (!provenance || provenance.sourceHash === observedScan.sourceHash &&
+        provenance.orgUrl === mission.target.orgUrl && provenance.siteId === mission.target.siteId) &&
+        relevantSnapshotHash(expected, originalScan) === relevantSnapshotHash(inv, observedScan);
+    };
     const baselineBound = mission.mode === "synthetic" ||
       mission.plan.snapshotHash === relevantSnapshotHash(mission.inventory, mission.scan);
-    const snapshotMatches = baselineBound && relevantSnapshotHash(expected, mission.scan) === relevantSnapshotHash(inv, observedScan);
-    const readBackPassed = inv.errors.length === 0 && (!mission.plan.changes.length || outcome.state === "CORROBORATED");
-    const securityUnchanged = securityHash(inv) === mission.plan.securityHash;
-    const gates = audit(inv, scan);
+    let outcome = reconcileExternal(mission.plan.changes, inv);
+    if (mission.external) mission.external.outcome = outcome;
+    let snapshotMatches = baselineBound && matchesExpectedSnapshot();
+    let readBackPassed = inv.errors.length === 0 && (!mission.plan.changes.length || outcome.state === "CORROBORATED");
+    let securityUnchanged = securityHash(inv) === mission.plan.securityHash;
+    let gates = audit(inv, scan);
     const profiles = await this.store.profiles();
     const journeys = await this.store.journeys();
     let runtime: RuntimeCheck[] = !snapshotMatches ? [{
@@ -400,14 +417,37 @@ export class Engine {
     if (mission.mode === "live") runtime.push(releaseSecurityWarning());
     this.checkStop(mission);
     const cacheDeadline = Date.now() + 15 * 60 * 1000;
-    let attempt = 0;
+    let attempt = 0, retryWaited = 0;
     while (mission.mode === "live" && snapshotMatches && readBackPassed && gates.every(gate => gate.passed) &&
       runtime.some(check => check.status === "FAIL" && check.httpStatus === 400 && /not.*enabled|column.*not|attribute.*not/i.test(check.message)) &&
-      Date.now() < cacheDeadline) {
+      Date.now() < cacheDeadline && retryWaited < 15 * 60 * 1000) {
       await this.event(mission, "verify", "Portal configuration may still be cached. Retrying live probes within a bounded 15-minute window.", "warning");
-      await this.cacheRetryDelay(Math.min(30000, 5000 * 2 ** attempt++), this.controllers.get(mission.id)?.signal);
+      const wait = Math.min(30000, 5000 * 2 ** attempt++, cacheDeadline - Date.now(), 15 * 60 * 1000 - retryWaited);
+      if (wait <= 0) break;
+      await this.cacheRetryDelay(wait, this.controllers.get(mission.id)?.signal);
+      retryWaited += wait;
+      if (Date.now() >= cacheDeadline) break;
       const probes = await this.runtime.verify(mission.target, inv, scan, profiles, journeys, true, () => this.checkStop(mission));
       runtime = mergeCacheRetry(runtime, probes);
+    }
+    if (mission.mode === "live") {
+      await this.assertCurrentTarget(mission);
+      inv = (await this.collectTarget(mission)).inventory;
+      observedScan = await readSource(mission.scan.sourceRoot, inv.tables, () => this.checkStop(mission));
+      if (mission.scan.provenance) observedScan.provenance = mission.scan.provenance;
+      snapshotMatches = snapshotMatches && baselineBound && matchesExpectedSnapshot() && observedScan.errors.length === 0;
+      outcome = reconcileExternal(mission.plan.changes, inv);
+      if (mission.external) mission.external.outcome = outcome;
+      readBackPassed = inv.errors.length === 0 && (!mission.plan.changes.length || outcome.state === "CORROBORATED");
+      securityUnchanged = securityHash(inv) === mission.plan.securityHash;
+      scan = reviewCalls(observedScan, mission.resolutions, mission.target);
+      gates = audit(inv, scan);
+      if (!snapshotMatches || !readBackPassed || !securityUnchanged) {
+        snapshotMatches = false;
+        runtime = [{ name: "Relevant snapshot drift", profile: "All profiles", status: "UNVERIFIED",
+          message: "Final read-back invalidated runtime claims. Settings, metadata/view, security, source or provenance changed; recollect." },
+          releaseSecurityWarning()];
+      }
     }
     this.checkStop(mission);
     const failed = !snapshotMatches || !readBackPassed || !securityUnchanged || gates.some(gate => !gate.passed) || runtime.some(check => check.status === "FAIL");
