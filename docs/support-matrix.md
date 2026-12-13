@@ -18,6 +18,8 @@ These are analytical combinations, **not claims that every combination is offere
 
 Automatic PAC site download is disabled pending site-type-aware acquisition. This tool does not discover original SPA projects, recover authored source from bundles, upload broad site exports, edit permissions, or apply live settings. Traditional export, SPA original project, and compiled-only evidence are not interchangeable. Use the [source evidence matrix](./source-support.md) and [inventory intake guidance](./inventory-runbook.md) for implemented transport/scanner details and limitations.
 
+Custom activity tables need separate manual migration and verification. Power Pages requires at least one directly defined column, not just inherited `activitypointer` columns, in the column configuration and in `$select` when used. PortalScope identifies custom activity tables from live metadata but does not establish column origin, so it blocks their proposed changes rather than presenting an inherited-only list as valid. See [Microsoft's Web API limitations](https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview#limitations).
+
 ## Versions and validation boundaries
 
 | Component / feature | Declared or implemented boundary | What is actually evidenced |

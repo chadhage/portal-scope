@@ -29,6 +29,18 @@ test("canonical digests distinguish ordered sequences but ignore object key orde
   assert.equal(canonical({ b: 2, a: 1 }), canonical({ a: 1, b: 2 }));
 });
 
+test("custom activity tables cannot produce inherited-only migration proposals", () => {
+  const inv = inventory(), scan = fixtureScan();
+  const target: Target = { ...targetInputSchema.parse({ name: "Activity", environment: "uat",
+    orgUrl: "https://test.crm.dynamics.com", siteUrl: inv.siteUrl, siteId: randomUUID() }),
+    id: randomUUID(), createdAt: new Date().toISOString() };
+  inv.settings.find(row => row.name === "Webapi/fixture_order/fields")!.value = "*";
+  inv.tables[0]!.customActivity = true;
+  const plan = makePlan(target, inventorySchema.parse(inv), scan, []);
+  assert.ok(plan.exceptions.some(row => row.code === "CUSTOM_ACTIVITY_REVIEW" && row.table === "fixture_order"));
+  assert.equal(plan.changes.some(row => row.table === "fixture_order"), false);
+});
+
 test("plan bindings preserve optional qualification, normalize sets, and retain ordered views", () => {
   const inv = inventory(), scan: CockpitScan = fixtureScan();
   const target: Target = { ...targetInputSchema.parse({ name: "Binding", environment: "uat",
@@ -223,7 +235,8 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
         adx_entitypermission: "adx_entitypermissions", fixture_order: "fixture_orders", fixture_person: "fixture_people" };
       const set = sets[name];
       if (!set) return new Response(null, { status: 404 });
-      return Response.json({ LogicalName: name, EntitySetName: set, PrimaryIdAttribute: `${name}id` });
+      return Response.json({ LogicalName: name, EntitySetName: set, PrimaryIdAttribute: `${name}id`,
+        IsActivity: false, IsCustomEntity: name.startsWith("fixture_") });
     }
     if (path.startsWith("adx_websites(")) return Response.json({ adx_websiteid: target.siteId });
     if (path === "adx_sitesettings") return Response.json({ value: settings.map(row => ({

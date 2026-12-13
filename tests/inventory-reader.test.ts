@@ -112,6 +112,11 @@ function collectionTransport(settings: Record<string, unknown>[], denySettingsPa
     }] });
     const metadata = /EntityDefinitions\(LogicalName='([^']+)'\)/.exec(path);
     if (metadata) {
+      if (metadata[1] === "fixture_activity") {
+        if (path.endsWith("/Attributes")) return Response.json({ value: [{ LogicalName: "subject", AttributeType: "String" }] });
+        if (path.endsWith("Relationships")) return Response.json({ value: [] });
+        return Response.json({ ...definition(metadata[1]), IsActivity: true, IsCustomEntity: true });
+      }
       return ["adx_website", "adx_sitesetting", "adx_webrole", "adx_entitypermission"].includes(metadata[1]!) ?
         Response.json(definition(metadata[1]!)) : new Response(null, { status: 404 });
     }
@@ -124,6 +129,25 @@ function collectionTransport(settings: Record<string, unknown>[], denySettingsPa
     throw new Error(`Unexpected mock request: ${path}`);
   });
 }
+
+test("collection recognizes the global InnerError setting without requesting an error table", async () => {
+  const row = { adx_sitesettingid: "diagnostics", adx_name: "Webapi/error/innererror", adx_value: "False" };
+  const { inventory } = await collect(target, credential, collectionTransport([row]));
+  assert.deepEqual(inventory.errors, []);
+  assert.deepEqual(inventory.tables, []);
+  assert.deepEqual(inventory.settings.map(setting => setting.name), [row.adx_name]);
+  const invalid = await collect(target, credential, collectionTransport([{ ...row, adx_value: "sometimes" }]));
+  assert.match(invalid.inventory.errors.join(), /Invalid Web API InnerError value/);
+});
+
+test("collection distinguishes custom activity metadata from inherited attribute names", async () => {
+  const { inventory } = await collect(target, credential, collectionTransport([
+    { adx_sitesettingid: "activity", adx_name: "Webapi/fixture_activity/fields", adx_value: "*" },
+  ]));
+  assert.deepEqual(inventory.errors, []);
+  assert.equal(inventory.tables[0]?.customActivity, true);
+  assert.deepEqual(inventory.tables[0]?.attributes, ["subject"]);
+});
 
 test("actual collector preserves disabled malformed wildcard evidence and explicit unknown column controls", async () => {
   const settings = [

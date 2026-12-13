@@ -82,6 +82,7 @@ export function makePlan(target: Target, inv: Inventory, originalScan: Scan, res
     }
   }
   for (const table of inv.tables) {
+    if (table.customActivity) continue;
     const rows = inv.settings.filter(row => row.name === `Webapi/${table.logicalName}/fields`);
     const required = evidence.filter(row => row.table === table.logicalName);
     const invalidRequired = required.filter(row => !table.attributes.includes(row.column));

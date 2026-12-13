@@ -88,7 +88,7 @@ function Resolve-PortalScopeNode {
             Where-Object Name -Match '^node-v24\.\d+\.\d+-win-(x64|arm64)-[a-f0-9]{32}$' |
             Sort-Object LastWriteTime -Descending
         foreach ($candidate in $candidates) {
-            $runtime = Get-PortalScopeNodeInfo -NodePath (Join-Path $candidate.FullName 'node.exe')
+            $runtime = Get-PortalScopeNodeInfo -NodePath (Join-Path (Join-Path $runtimeRoot $candidate.Name) 'node.exe')
             if ($runtime) { return $runtime }
         }
     }

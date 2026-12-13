@@ -354,11 +354,14 @@ const gateSchema: z.ZodType<Gate> = z.object({
 });
 const tableSchema: z.ZodType<Table> = z.object({
   logicalName: z.string(), entitySetName: z.string(), primaryId: z.string(),
+  customActivity: z.literal(true).optional(),
   attributes: z.array(z.string()), lookupAttributes: z.array(z.string()),
   navigation: z.record(z.string(), z.object({ table: z.string(), attribute: z.string().optional() })
     .transform(row => ({ table: row.table, ...(row.attribute !== undefined ? { attribute: row.attribute } : {}) }))),
   view: z.object({ id: z.string(), name: z.string(), public: z.boolean(), active: z.boolean(), columns: z.array(z.string()) }).optional(),
-}).transform(({ view, ...row }) => ({ ...row, ...(view !== undefined ? { view } : {}) }));
+}).transform(({ view, customActivity, ...row }) => ({
+  ...row, ...(view !== undefined ? { view } : {}), ...(customActivity ? { customActivity } : {}),
+}));
 export const inventorySchema: z.ZodType<Inventory> = z.object({
   environment: z.enum(ENVIRONMENTS), orgUrl: z.string(), siteUrl: z.string(), siteId: z.string(),
   dataModel: z.enum(["standard", "enhanced"]), collectedAt: z.string(), siteVersion: z.string(), siteVersionEvidence: z.string(),

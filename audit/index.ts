@@ -62,6 +62,9 @@ export function auditConfig(inv: Inventory): Gate {
       add("UNRESOLVED_VIEW", "TODO: resolve an active public Power Pages Web API Columns view on site version >= 9.8.8.x.", table);
     }
     if (allowedColumns(inv, table!).size === 0) add("EMPTY_ALLOW_LIST", "Enabled table has no eligible columns.", table);
+    if (inv.tables.some(row => row.logicalName === table && row.customActivity)) {
+      add("CUSTOM_ACTIVITY_REVIEW", "Custom activity tables require a directly defined column in the effective configuration and any $select. PortalScope does not verify column origin; review and migrate this table through the supported manual process.", table);
+    }
   }
   if (!inv.settings.some(s => /^Webapi\/[^/]+\/enabled$/.test(s.name) && s.value.toLowerCase() === "true")) {
     add("NO_ENABLED_TABLES", "TODO: discover the Web API tables used by the selected site.");

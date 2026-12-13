@@ -19,6 +19,7 @@ export interface Table {
   logicalName: string;
   entitySetName: string;
   primaryId: string;
+  customActivity?: true;
   attributes: string[];
   lookupAttributes: string[];
   navigation: Record<string, Navigation>;

@@ -111,6 +111,12 @@ test("missing-runtime bootstrap verifies its archive, installs privately, and re
       }
       if (!(Test-Path -LiteralPath $runtime.NodePath)) { throw 'Runtime was not persisted' }
       function Invoke-WebRequest { throw 'Cached runtime must not download again' }
+      function Get-ChildItem {
+        param([string]$LiteralPath, [switch]$Directory)
+        Microsoft.PowerShell.Management\\Get-ChildItem @PSBoundParameters | ForEach-Object {
+          [pscustomobject]@{ Name = $_.Name; FullName = Join-Path $_.FullName '.'; LastWriteTime = $_.LastWriteTime }
+        }
+      }
       if ((Resolve-PortalScopeNode).NodePath -ne $runtime.NodePath) { throw 'Cached runtime was not reused' }
       if ($env:PATH -ne $originalPath) { throw 'Installation changed PATH' }
     `);

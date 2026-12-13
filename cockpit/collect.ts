@@ -3,12 +3,13 @@ import { z } from "zod";
 import { ReadOnlyDataverseClient } from "../inventory/client.ts";
 import type { TokenSource } from "../inventory/client.ts";
 import { chooseDataModel, parseViewColumns } from "../inventory/index.ts";
-import { inspectWebApiSettings, isWebApiSetting } from "../inventory/settings.ts";
+import { inspectWebApiSettings, isWebApiSetting, tableWebApiSetting } from "../inventory/settings.ts";
 import type { Inventory, Json, Table } from "../core/types.ts";
 import type { ModelInfo, Target } from "./types.ts";
 import { columnSecurityCollectionOutcome } from "./security.ts";
 
 const entitySchema = z.object({ LogicalName: z.string(), EntitySetName: z.string(), PrimaryIdAttribute: z.string() });
+const apiTableSchema = entitySchema.extend({ IsActivity: z.boolean(), IsCustomEntity: z.boolean() });
 const logicalName = /^[a-z][a-z0-9_]*$/;
 const text = (row: Record<string, unknown>, key: string): string => z.string().min(1).parse(row[key]);
 function json(value: unknown): Json {
@@ -99,13 +100,12 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
     settings, tables: [], roles: [], permissions: [], errors: inspectWebApiSettings(settings).reasons,
   };
   inv.columnSecurity = columnSecurityCollectionOutcome({ outcome: "not-collected", collectedAt: inv.collectedAt });
-  const tableNames = new Set(settings.map(setting => /^webapi\/([^/]+)\//i.exec(setting.name)?.[1]?.toLowerCase()).filter((name): name is string => !!name));
-  const definitions = new Map<string, z.infer<typeof entitySchema>>();
+  const tableNames = new Set(settings.map(setting => tableWebApiSetting(setting.name)?.[1]?.toLowerCase()).filter((name): name is string => !!name));
+  const definitions = new Map<string, z.infer<typeof apiTableSchema>>();
   for (const name of tableNames) {
-    if (!logicalName.test(name)) { inv.errors.push(`Invalid table logical name in site settings: ${name}`); continue; }
-    const definition = await entity(name);
-    if (!definition) { inv.errors.push(`Table metadata not found: ${name}`); continue; }
-    definitions.set(name, definition);
+    const row = await reader.get(`EntityDefinitions(LogicalName='${name}')?$select=LogicalName,EntitySetName,PrimaryIdAttribute,IsActivity,IsCustomEntity`);
+    if (!row) { inv.errors.push(`Table metadata not found: ${name}`); continue; }
+    definitions.set(name, apiTableSchema.parse(row));
   }
   for (const [name, definition] of definitions) {
     const metadata = await reader.list(`EntityDefinitions(LogicalName='${name}')/Attributes?$select=LogicalName,AttributeType`);
@@ -115,6 +115,7 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
       "?$select=ReferencingEntity,ReferencedEntityNavigationPropertyName");
     const table: Table = {
       logicalName: name, entitySetName: definition.EntitySetName, primaryId: definition.PrimaryIdAttribute,
+      ...(definition.IsActivity && definition.IsCustomEntity ? { customActivity: true } : {}),
       attributes: metadata.map(row => text(row, "LogicalName")),
       lookupAttributes: metadata.filter(row => ["Lookup", "Customer", "Owner"].includes(String(row.AttributeType)))
         .map(row => text(row, "LogicalName")),

@@ -8,6 +8,8 @@ export interface WildcardSetting {
 }
 
 export const isWebApiSetting = (name: string): boolean => /^webapi(?:\/|$)/i.test(name.trim());
+export const tableWebApiSetting = (name: string): RegExpExecArray | null =>
+  /^webapi\/([a-z][a-z0-9_]*)\/(fields|enabled|usefieldsfromview)$/i.exec(name);
 
 export function inspectWebApiSettings(settings: readonly Setting[]): { wildcards: WildcardSetting[]; reasons: string[] } {
   const enabled = new Map<string, string[]>();
@@ -17,7 +19,11 @@ export function inspectWebApiSettings(settings: readonly Setting[]): { wildcards
     if (!isWebApiSetting(setting.name)) continue;
     const name = setting.name.toLowerCase();
     counts.set(name, (counts.get(name) ?? 0) + 1);
-    const match = /^webapi\/([a-z][a-z0-9_]*)\/(fields|enabled|usefieldsfromview)$/i.exec(setting.name);
+    if (name === "webapi/error/innererror") {
+      if (!/^(true|false)$/i.test(setting.value.trim())) reasons.push(`Invalid Web API InnerError value: ${setting.name}`);
+      continue;
+    }
+    const match = tableWebApiSetting(setting.name);
     if (!match) {
       reasons.push(`Malformed Web API setting name: ${setting.name}`);
       continue;
