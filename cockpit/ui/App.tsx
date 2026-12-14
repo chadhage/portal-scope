@@ -325,12 +325,18 @@ export function App() {
     <main className="login-content"><section className="panel login-card" aria-labelledby="unlock-title">
       <div className="login-icon"><Icon name="lock" size={24} /></div>
       <h1 id="unlock-title">Unlock your local cockpit</h1>
-      <p>No key to remember. If you started with <strong>Start PortalScope.cmd</strong>, reopen it from the same checkout to unlock the running instance.</p>
-      <div className="unlock-recovery"><p>Or run this from the project folder:</p><code>npm run kit -- open</code>
-        <p>If the instance uses a custom state directory, add the same <code>--data-dir</code> shown in its server terminal. This reopens the private launch URL; it does not restart the server or connect to a live environment.</p></div>
+      <p>You do not need to find or remember the key.</p>
+      <div className="unlock-recovery"><strong>To reopen on Windows:</strong>
+        <ol><li>Leave your original PortalScope window open, if it is still running.</li>
+          <li>In File Explorer, open the same folder you used to start PortalScope.</li>
+          <li>Double-click <strong>Start PortalScope.cmd</strong> and wait.</li>
+          <li>Use the new browser tab that opens; you can close this locked tab. If a new PortalScope server window opened, keep it open.</li></ol>
+        <p>If no tab opens, paste the complete private address from the PortalScope server window into your browser's address bar. Use the original window, or the new one if it was closed. Do not share the address.</p>
+        <p>Started from a terminal? Run this from the project folder:</p><code>npm run kit -- open</code>
+        <p>For a custom data folder, add the same <code>--data-dir</code> shown in the original server window. Reopening does not connect to a live environment.</p></div>
       {error && <div role="alert" className="banner error"><Icon name="alert" /><span>{error}</span></div>}
       <details className="manual-unlock"><summary>Enter a private key manually</summary>
-        <p className="small muted">Use the key or full private launch URL printed in the server terminal. Never share it.</p>
+        <p className="small muted">Enter only the key here. To use the full private address instead, paste it into your browser's address bar. Never share either.</p>
         <form onSubmit={event => { event.preventDefault(); sessionStorage.setItem(keyName, get(new FormData(event.currentTarget), "key")); setUnlocked(true); }}>
         <Field name="key" title="Local access key" type="password" required /><button className="primary"><Icon name="lock" />Unlock cockpit</button>
       </form></details>

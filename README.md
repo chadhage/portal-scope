@@ -50,23 +50,22 @@ For an optional inspection without installing, building, starting the cockpit or
 
 ### Recover a locked tab
 
-You do not need to memorize the access key. For an instance started by the Windows launcher, reopen **Start PortalScope.cmd** from the same checkout. It verifies and reopens the existing instance without starting a second server.
+**You do not need to find, remember, or type the key.** If the screen says **Unlock your local cockpit**:
 
-If the launcher installed Node.js privately, use the launcher to reopen the cockpit; it does not add npm to other terminals. If Node.js/npm is already on your terminal's PATH, you can also run:
+1. Leave the PortalScope window that opened when you first started the tool open. If it is already closed, that is OK.
+2. Open **File Explorer** and go to the folder where you extracted or cloned PortalScope. Use the same folder you used to start it.
+3. Double-click **Start PortalScope.cmd** again. Wait for it to finish checking the tool.
+4. Look for a **new browser tab** with PortalScope open. Use that tab; you can close the old locked tab. If the original PortalScope window was closed, the launcher starts the tool again; keep its new window open.
 
-```powershell
-npm run kit -- open
-```
+If no new tab opens, look in the PortalScope server window (the original window, or the new one if it was closed) for the complete address printed when the tool started. It begins with `http://127.0.0.1:` and includes `#key=`. Copy the **whole address**, including everything after `#key=`, and paste it into your browser's **address bar**, not the key box on the unlock screen. The address and key are private: don't email, message, or share them. If you cannot find the address, leave the server window open, wait a moment, and try the launcher again; do not delete the tool's data or lock files.
 
-For a custom state directory, supply the same directory shown in the original server terminal:
+**Used a terminal or a custom data folder to start PortalScope?** If Node.js/npm is on your terminal's PATH, open a terminal in the project folder and run `npm run kit -- open`. For a custom data folder, use the same path shown in the original server window:
 
 ```powershell
 npm run kit -- open --data-dir "C:\private\power-pages-state"
 ```
 
-This opens a new tab using the private launch URL. The key stays in that tab's session storage, not permanent browser storage. If automatic browser opening fails, the command prints the full private URL to paste instead. Keep it private.
-
-Instances started before recovery support was added need a one-time stop/restart with the same state directory. If no instance is running, start the launcher; if one is still starting, wait and retry.
+Replace the example path with your own. The command prints a private address if the browser does not open; paste it into the address bar. If Node.js was installed privately by the launcher, npm may not be available in a separate terminal; use the launcher for its default data folder. An instance started before recovery support was added needs a one-time stop and restart with the same data folder.
 
 ### Manual setup
 
