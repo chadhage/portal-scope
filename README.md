@@ -174,6 +174,15 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 ## Troubleshooting
 
 - **Preflight reports `[SETUP NEEDED]`:** run the [Windows launcher](<./Start PortalScope.cmd>) without `--check`. If installation fails, check access to the configured npm registry and read the reported error before retrying.
+- **npm reports `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`:** npm could not validate the certificate for a package download. The lockfile uses Azure Artifacts, which may redirect downloads to `*.vsassets.io`. If your organization's CA is already trusted by Windows, retry in PowerShell with Node.js 24.6+ (or 22.19+):
+
+  ```powershell
+  $env:NODE_USE_SYSTEM_CA = '1'
+  & ".\Start PortalScope.cmd"
+  ```
+
+  This uses the Windows certificate store without disabling TLS verification. If it still fails, ask IT to verify the certificate chain, proxy settings, and approved access to the package feed and its download host. Don't share signed download URLs or unredacted npm logs.
+- **npm reports `EPERM` while cleaning `node_modules`:** if a separate install error follows, address that first. If cleanup still fails, close any active PortalScope windows or editors using that checkout, then retry from a freshly extracted ZIP in a writable local folder.
 - **Preflight reports `[OPTIONAL]` for Chromium:** synthetic training does not need it. Resolve the reported network or browser issue, then reopen the launcher to retry installation. With Node.js/npm on your terminal's PATH, you can also use `npm run browsers:install`.
 - **TypeScript fails to run directly:** check `node --version` against the declared engine range and rerun `npm ci` if dependencies are missing.
 - **Tab locked or access key lost:** use the [local reopen command](#recover-a-locked-tab) with the same state directory; do not delete or edit the lock file to bypass access checks.

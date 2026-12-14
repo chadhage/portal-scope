@@ -28,6 +28,8 @@ test("Windows preflight and setup report missing dependencies and verify install
       "echo %CD%\\node_modules\\@playwright\\test",
       "exit /b 0",
       ":install",
+      'if "%PREFLIGHT_CI_EXIT%"=="2" echo npm error code UNABLE_TO_GET_ISSUER_CERT_LOCALLY 1>&2',
+      'if "%PREFLIGHT_CI_EXIT%"=="2" echo npm error request to https://example.invalid/package.tgz?sig=example-signature failed 1>&2',
       'if not "%PREFLIGHT_CI_EXIT%"=="0" exit /b %PREFLIGHT_CI_EXIT%',
       "echo done>.ci-done",
       "exit /b 0",
@@ -75,6 +77,13 @@ test("Windows preflight and setup report missing dependencies and verify install
     const failed = run(1, false, 1);
     assert.equal(failed.status, 1);
     assert.match(failed.stderr, /Dependency installation failed/);
+    await assert.rejects(access(join(directory, ".build-done")), { code: "ENOENT" });
+
+    const tlsFailure = run(1, false, 2);
+    assert.equal(tlsFailure.status, 1);
+    assert.match(tlsFailure.stderr, /npm could not validate the download certificate/);
+    assert.match(tlsFailure.stderr, /NODE_USE_SYSTEM_CA/);
+    assert.doesNotMatch(tlsFailure.stderr, /example-signature/);
     await assert.rejects(access(join(directory, ".build-done")), { code: "ENOENT" });
 
     const installed = run(1, false);

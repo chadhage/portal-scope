@@ -116,7 +116,13 @@ async function main() {
 
   if (!initial.dependencies.ready) {
     console.log("Installing locked npm dependencies. This replaces the existing node_modules directory.");
-    if (npm("ci --include=dev --no-audit --no-fund").status !== 0) {
+    const install = npm("ci --include=dev --no-audit --no-fund", true);
+    if (install.stdout) process.stdout.write(install.stdout);
+    if (install.stderr) process.stderr.write(install.stderr.replace(/(https?:\/\/[^\s"'?]+)\?[^\s"']+/g, "$1?[redacted]"));
+    if (install.status !== 0) {
+      if (/\b(?:UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT)\b/.test(install.stderr)) {
+        throw new Error("Dependency installation failed: npm could not validate the download certificate. If IT already trusts your organization's CA in Windows, retry from PowerShell with $env:NODE_USE_SYSTEM_CA = '1' (Node.js 24.6+ or 22.19+). Otherwise, ask IT to verify the certificate chain and approve access to the package feed and its download host. Keep TLS verification enabled.");
+      }
       throw new Error("Dependency installation failed. Check npm registry access and the errors above.");
     }
     const installed = await dependenciesReady();
