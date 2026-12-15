@@ -8,6 +8,7 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promis
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { Engine, evidenceFor, OperationError, syntheticSource } from "./engine.ts";
+import { sendReport } from "./report.ts";
 import { capabilities, sha256, toolPath } from "./source.ts";
 import { discoverSites } from "./collect.ts";
 import { Store, defaultDataDirectory } from "./store.ts";
@@ -296,10 +297,11 @@ export async function startCockpit(options: ServerOptions) {
           return json(response, 200, handoff[2] === "revoke" ?
             await engine.revokeHandoff(id, input.approvalId) : await engine.prepareHandoff(id, input.approvalId));
         }
-        match = /^\/api\/missions\/([a-f0-9-]+)\/(approve|resolve|verify|external-verify|evidence|cancel)$/.exec(path);
+        match = /^\/api\/missions\/([a-f0-9-]+)\/(approve|resolve|verify|external-verify|evidence|report|cancel)$/.exec(path);
         if (match) {
           const id = uuid.parse(match[1]);
           if (match[2] === "evidence" && request.method === "GET") return json(response, 200, evidenceFor(await mission(id)));
+          if (match[2] === "report" && request.method === "GET") return sendReport(response, await mission(id));
           if (match[2] === "cancel" && request.method === "POST") {
             z.object({ confirmed: z.literal(true) }).strict().parse(await body(request));
             engine.cancel(id);

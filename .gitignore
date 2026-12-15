@@ -23,5 +23,6 @@ playwright-report/
 .cockpit/
 server.lock
 server.lock.*.tmp
+.copilot-azure/
 *-manifest.yml
 !manifest.yml

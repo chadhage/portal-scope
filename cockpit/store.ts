@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { journeyDtoSchema, missionSchema, profileSchema, targetInputSchema, targetSchema } from "./types.ts";
 import type { Journey, Mission, RoleProfile, Target } from "./types.ts";
@@ -64,7 +65,22 @@ export class Store {
     await mkdir(dirname(filename), { recursive: true, mode: 0o700 });
     const temporary = `${filename}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-    await rename(temporary, filename);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(temporary, filename);
+          return;
+        } catch (error) {
+          if (process.platform !== "win32" || attempt === 4 || !(error instanceof Error && "code" in error &&
+              (error.code === "EPERM" || error.code === "EBUSY"))) throw error;
+          await delay(10 * (attempt + 1));
+        }
+      }
+    } catch (error) {
+      try { await unlink(temporary); }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], "Could not save the record or remove its temporary file."); }
+      throw error;
+    }
   }
   async targets(): Promise<Target[]> {
     const value = await this.read("targets.json");

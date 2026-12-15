@@ -8,6 +8,8 @@
   },
   "scripts": {
     "build": "tsc && vite build --config cockpit/vite.config.ts",
+    "build:hosted": "tsc --noEmit && vite build --config cockpit/vite.config.ts --mode hosted",
+    "start:hosted": "node tools/serve-hosted.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "coverage:node": "node --experimental-test-coverage --test-coverage-include=\"**/*.ts\" --test-coverage-include=\"**/*.mjs\" --test-coverage-exclude=\"**/node_modules/**\" --test-coverage-exclude=\"**/*.test.ts\" --test-coverage-exclude=\"**/fixtures/**\" --test-coverage-exclude=\"**/*.config.ts\" --test tests/*.test.ts",

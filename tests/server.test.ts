@@ -130,6 +130,13 @@ test("synthetic mission routes support review, snippets, approval and evidence",
   const { id } = await response.json() as { id: string };
   const blocked = await cockpit.engine.wait(id);
   assert.equal(blocked.status, "BLOCKED");
+  assert.equal((await fetch(cockpit.origin + `/api/missions/${id}/report`)).status, 401);
+  const report = await get(`/api/missions/${id}/report`);
+  assert.equal(report.status, 200);
+  assert.match(report.headers.get("content-disposition")!, /^attachment;/);
+  assert.equal(report.headers.get("cache-control"), "no-store");
+  assert.match(report.headers.get("content-security-policy")!, /sandbox/);
+  assert.match(await report.text(), /BLOCKED/);
   assert.ok(blocked.scan);
   const entry = blocked.scan.files[0]!;
   const snippet = await get(`/api/missions/${id}/snippet?file=${encodeURIComponent(entry.path)}&line=1`);

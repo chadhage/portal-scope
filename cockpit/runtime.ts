@@ -26,7 +26,7 @@ export async function assertPublicSite(siteUrl: string): Promise<void> {
     throw new Error("The configured site resolves to a nonpublic address; browser operations are blocked.");
   }
 }
-const storageSchema = z.object({
+export const storageSchema = z.object({
   cookies: z.array(z.object({
     name: z.string(), value: z.string(), domain: z.string(), path: z.string(), expires: z.number(),
     httpOnly: z.boolean(), secure: z.boolean(), sameSite: z.enum(["Strict", "Lax", "None"]),
@@ -47,7 +47,11 @@ export class Runtime {
   private browsers = new Set<Browser>();
   constructor(store: Store) { this.store = store; }
   protected async checkSite(siteUrl: string): Promise<void> { await assertPublicSite(siteUrl); }
+  protected async launch(headless: boolean): Promise<Browser> { return chromium.launch({ headless }); }
   protected async context(browser: Browser, options: BrowserContextOptions): Promise<BrowserContext> { return browser.newContext(options); }
+  protected async sessionState(profile: RoleProfile): Promise<ReturnType<typeof storageSchema.parse> | undefined> {
+    return profile.anonymous ? undefined : storageSchema.parse(JSON.parse(await readFile(this.store.sessionPath(profile.id), "utf8")) as unknown);
+  }
   async capability(): Promise<Capability> {
     try {
       await access(chromium.executablePath());
@@ -66,7 +70,7 @@ export class Runtime {
     };
     if (anonymous) { await this.store.saveProfile(profile); return profile; }
     await this.checkSite(target.siteUrl);
-    const browser = await chromium.launch({ headless: false });
+    const browser = await this.launch(false);
     this.browsers.add(browser);
     try {
       const context = await this.context(browser, {});
@@ -162,10 +166,10 @@ export class Runtime {
         checks.push({ name: `Application journeys [coverage:${profile.id}]`, profile: profile.name, status: "UNVERIFIED",
           message: "No applicable feature journey exercises this profile in the selected scope. Configure it once and verify again." });
       }
-      const browser = await chromium.launch({ headless: true });
+      const browser = await this.launch(true);
       this.browsers.add(browser);
       try {
-        const state = profile.anonymous ? undefined : storageSchema.parse(JSON.parse(await readFile(this.store.sessionPath(profile.id), "utf8")) as unknown);
+        const state = await this.sessionState(profile);
         const context = await this.context(browser, { ...(state ? { storageState: state } : {}), serviceWorkers: "block" });
         let writesAllowed = false;
         await context.route("**/*", async route => {

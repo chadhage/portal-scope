@@ -65,6 +65,7 @@ Exact tenant security-role names, table privileges, field access, service-princi
 - Production verification is **read-only**. Normal mission flows do not authorize runtime mutations. Any nonproduction CRUD test requires separate approval, isolated records and cleanup; production navigation/assertions do not establish nonproduction CRUD coverage.
 - Expired sessions, generic HTTP errors, empty results and skipped/unverified checks do not prove policy enforcement. A response on a shared route does not by itself identify every caller.
 - Export only necessary sanitized evidence, retain original private evidence under approved controls, and obtain an independent release-bound disposition for every missing item. Follow the [pilot checklist](./pilot-checklist.md). Keep production NO-GO and the score unchanged until independently qualified.
+- Download the printable CAB report alongside the evidence JSON; open the HTML locally and print or save as PDF. Compare the report's evidence SHA-256 to the JSON's `integrity.sha256`: separate downloads may differ if the mission changes. The report also embeds its exact redacted JSON snapshot. Inspect both files before sharing; neither records an independent CAB decision or authenticates the environment.
 
 ## 7. Manual recovery from partial, conflicting or unknown delivery
 

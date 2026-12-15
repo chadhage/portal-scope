@@ -72,6 +72,9 @@ a { color: var(--brand-ink); text-underline-offset: 2px; }
 code, .mono { font-family: var(--font-code); font-size: .93em; }
 code { overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
+.hosted-content { display: grid; gap: 16px; width: min(100% - 32px, 920px); margin: 24px auto; }
+.hosted-content .stack { display: grid; gap: 12px; }
+.hosted-content input[type="checkbox"] { width: auto; min-height: auto; }
 .small { font-size: 12px; line-height: 16px; }
 .eyebrow { color: var(--muted); font-size: 12px; line-height: 16px; font-weight: 600; }
 

@@ -8,13 +8,13 @@ PortalScope helps you investigate Power Pages Web API wildcard column settings (
 
 No customer or tenant is preconfigured. For live analysis, select your own Dataverse organization and Power Pages site. Training uses synthetic data and does not connect to a tenant.
 
-Start with the [Windows quick start](#windows-quick-start) and a synthetic mission, then follow [live analysis and manual remediation](#live-analysis-and-manual-remediation) for an authorized nonproduction pilot.
+Choose [local Windows setup](#windows-quick-start) if you can run the launcher, or see the [invite-only Azure pilot](./docs/hosted-pilot.md) for managed, browser-only access from a restricted VDI. Start with a synthetic mission before using any [live analysis and manual remediation](#live-analysis-and-manual-remediation) workflow.
 
 The [informational microsite](https://chadhage.github.io/portal-scope/) is separate from the local cockpit; it does not host the cockpit or its backend.
 
 ## Current status
 
-The cockpit runs on loopback only. No Azure hosting or infrastructure provisioning is required.
+The local cockpit remains loopback-only and needs no Azure infrastructure. The separate hosted build is a pilot candidate and has not been deployed or qualified against a live tenant. Do not expose the local cockpit through a reverse proxy.
 
 - It collects a selected website's metadata, analyzes supplied source, and generates a source-bound, settings-only plan.
 - Direct live settings writes are disabled at the backend for both models. Synthetic approval only simulates application.
@@ -30,6 +30,11 @@ For role separation, least-privilege intake, manual external handoff, explicit-c
 The [independent pilot checklist](./docs/pilot-checklist.md) is an unexecuted protocol for clean-machine operators, mixed-site denominators, actual release/role/column/behavior evidence and measured manual touches. Independent installation, owner license decision, real pilot metrics and independent re-score remain open gates. See [security reporting](./SECURITY.md) before sharing sensitive information; no license grant is currently specified.
 
 ## Getting started
+
+| Mode | Where it runs | Who sets it up |
+| --- | --- | --- |
+| [Local cockpit](#windows-quick-start) | On your machine | Operator with an approved Node.js and PowerShell setup |
+| [Invite-only hosted pilot](./docs/hosted-pilot.md) | Azure Static Web Apps and a linked API | Azure administrators deploy it; invited users need only an approved browser |
 
 ### Windows quick start
 
@@ -118,7 +123,7 @@ Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** 
 4. Analyze the selected site, inspect errors and exceptions, and review each proposed column against actual callers and metadata. Independently assess web roles, table permissions and applicable column controls; the current security snapshot is incomplete.
 5. Obtain explicit organizational approval and apply the reviewed settings externally through a supported, narrowly scoped process. No cockpit live approval applies a setting. Do not upload a whole website, edit permissions, or automatically restore `*`.
 6. On the plan, **Reconcile an external change** records an operator declaration and requests read-only checks. It is not proof of approval or application. Production requires the additional displayed confirmation. Reconcile actual values independently and exercise appropriate role/column and feature journeys. Missing evidence remains unverified.
-7. Download evidence and repeat for each site. A report hash is an integrity check, not a signature, deployment attestation, or environment-wide sign-off.
+7. Download the evidence JSON and **printable CAB report** for each site. Open the HTML report locally in a browser and use Print to save a PDF if needed. The report includes a redacted JSON snapshot; compare its evidence SHA-256 with the separately downloaded JSON's `integrity.sha256` (download again if the mission changed between exports). The hash is an integrity check, not a signature, deployment attestation, or environment-wide sign-off. Review both files for sensitive information before sharing.
 
 If application or verification fails, preserve the outcome, independently inspect actual state, recollect, and seek fresh approval before retrying. Production, drift watch, and automatic retries are read-only; normal cockpit missions do not approve interactive mutations.
 
@@ -173,13 +178,15 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 
 ## Troubleshooting
 
+- **PowerShell says `bootstrap.ps1` is not digitally signed:** run `Get-ExecutionPolicy -List` in Windows PowerShell. If the effective policy is `RemoteSigned` (or all scopes are `Undefined`, so the launcher uses `RemoteSigned` for its child process), the downloaded script may be marked as coming from the internet. Only if you trust the downloaded project and your organization's policy permits unblocking it, run `Unblock-File -LiteralPath ".\tools\bootstrap.ps1"` from the extracted project folder, then retry the launcher. If the effective policy is `AllSigned`, or your organization does not permit unblocking, ask IT for an approved signed distribution or installation method; unblocking does not satisfy `AllSigned`. See [Microsoft's execution policy documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1).
 - **Preflight reports `[SETUP NEEDED]`:** run the [Windows launcher](<./Start PortalScope.cmd>) without `--check`. If installation fails, check access to the configured npm registry and read the reported error before retrying.
-- **npm reports `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`:** npm could not validate the certificate for a package download. The lockfile uses Azure Artifacts, which may redirect downloads to `*.vsassets.io`. If your organization's CA is already trusted by Windows, retry in PowerShell with Node.js 24.6+ (or 22.19+):
+- **npm reports `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`:** npm could not validate the certificate for a package download. The lockfile uses Azure Artifacts, which may redirect downloads to `*.vsassets.io`. If your organization's CA is already trusted by Windows, open PowerShell in the extracted PortalScope folder and paste this as **one line**, then press Enter (requires Node.js 24.6+ or 22.19+):
 
   ```powershell
-  $env:NODE_USE_SYSTEM_CA = '1'
-  & ".\Start PortalScope.cmd"
+  $env:NODE_USE_SYSTEM_CA = '1'; & ".\Start PortalScope.cmd"
   ```
+
+  Keep both the `;` and the `&`: `;` separates the two statements, and `&` runs the launcher. If PowerShell only prints `.\Start PortalScope.cmd`, it treated the path as text. A running launcher prints preflight output rather than just the path.
 
   This uses the Windows certificate store without disabling TLS verification. If it still fails, ask IT to verify the certificate chain, proxy settings, and approved access to the package feed and its download host. Don't share signed download URLs or unredacted npm logs.
 - **npm reports `EPERM` while cleaning `node_modules`:** if a separate install error follows, address that first. If cleanup still fails, close any active PortalScope windows or editors using that checkout, then retry from a freshly extracted ZIP in a writable local folder.

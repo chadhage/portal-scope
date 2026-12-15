@@ -44,7 +44,7 @@ function Icon({ name, size = 18, spinning = false }: { name: keyof typeof icons;
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={spinning ? "spinner" : undefined}><path d={icons[name]} /></svg>;
 }
-function Brand() {
+export function Brand() {
   return <div className="brand"><div className="brand-mark"><svg width="26" height="26" viewBox="0 0 48 48" fill="none"
     stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M7 6h27a4 4 0 0 1 4 4v23a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V10a4 4 0 0 1 4-4Z" />
@@ -79,11 +79,11 @@ function Badge({ value }: { value: string }) {
     /VERIFIED|PASS|READY|ANONYMOUS/.test(value) ? "good" : /SYNTHETIC|REVIEWED/.test(value) ? "accent" : "";
   return <span className={`badge ${mood}`}>{value.replaceAll("_", " ")}</span>;
 }
-function DisclaimerNotice() {
+export function DisclaimerNotice({ hosted = false }: { hosted?: boolean }) {
   return <footer className="site-disclaimer" aria-label="Project disclaimer">
     <span>AS IS. No warranties. Use at your own risk.</span>
     <span>Independent; not Microsoft-supported.</span>
-    <a href="/disclaimer" target="_blank" rel="noopener noreferrer">Full disclaimer</a>
+    <a href={hosted ? "/disclaimer.txt" : "/disclaimer"} target="_blank" rel="noopener noreferrer">Full disclaimer</a>
     <span className="build-id" title="Source fingerprint of this UI build">Build {__PORTALSCOPE_BUILD__}</span>
   </footer>;
 }
@@ -301,6 +301,21 @@ export function App() {
     anchor.href = url; anchor.download = `mission-${mission.id}-${mission.mode}.json`; anchor.click();
     URL.revokeObjectURL(url);
   }
+  async function downloadReport() {
+    if (!mission) return;
+    const response = await fetch(`/api/missions/${mission.id}/report`, {
+      headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}` },
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!response.ok) {
+      const error = z.object({ error: z.string() }).safeParse(await response.json());
+      throw new ApiError(error.success ? error.data.error : `Report request failed: HTTP ${response.status}`, response.status);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = url; anchor.download = `portalscope-${mission.id}-report.html`; anchor.click();
+    URL.revokeObjectURL(url);
+  }
   const chosenTarget = state?.targets.find(target => target.id === sessionTarget) ?? state?.targets[0];
   useEffect(() => {
     if (tab !== "setup" || !chosenTarget || mission?.target.id === chosenTarget.id) return;
@@ -492,6 +507,7 @@ export function App() {
             <div><dt>Collected source SHA-256</dt><dd className="mono">{mission.scan?.sourceHash ?? "Pending"}</dd><p className="small muted">This identifies collected source, not a deployed release.</p></div>
             <div><dt>Git commit</dt><dd className="mono">{mission.gitCommit ?? "Unavailable / source hashes retained"}</dd></div>
             <button onClick={() => void run("Downloading evidence", download)}><Icon name="download" />Download mission evidence</button>
+            <button onClick={() => void run("Downloading report", downloadReport)}><Icon name="download" />Download printable CAB report</button>
           </div></Panel></div></div> :
         tab === "plan" ? <><Panel title="Reviewed settings delta" subtitle="Valid existing columns are retained. Only required repairs/additions are proposed."
           action={mode ? <button disabled={mission.status !== "READY" || !mission.plan?.changes.length || !!busy} className="primary" onClick={() => setApproval(mission)}><Icon name="lock" />Review batch</button> : undefined}>

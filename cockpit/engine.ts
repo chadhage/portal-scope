@@ -34,12 +34,15 @@ export class Engine {
   private fetcher: typeof fetch;
   private credential: TokenSource | undefined;
   private cacheRetryDelay: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  private reportFailure: (id: string, phase: Phase, message: string) => void;
   constructor(store: Store, runtime = new Runtime(store), transport?: {
     fetcher?: typeof fetch; credential?: TokenSource;
     cacheRetryDelay?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+    reportFailure?: (id: string, phase: Phase, message: string) => void;
   }) {
     this.store = store; this.runtime = runtime; this.fetcher = transport?.fetcher ?? fetch; this.credential = transport?.credential;
     this.cacheRetryDelay = transport?.cacheRetryDelay ?? ((milliseconds, signal) => delay(milliseconds, undefined, { signal }));
+    this.reportFailure = transport?.reportFailure ?? ((id, phase, message) => console.error(JSON.stringify({ mission: id, phase, error: message })));
   }
   private checkStop(mission: Mission): void {
     if (this.controllers.get(mission.id)?.signal.aborted) throw new MissionCancelled();
@@ -95,7 +98,7 @@ export class Engine {
         mission.verification.dimensions = scopedDimensions(mission, mission.verification);
       }
       if (cancelled) { mission.warnings.push(message); delete mission.error; }
-      else { mission.error = message; console.error(JSON.stringify({ mission: mission.id, phase: mission.phase, error: message })); }
+      else { mission.error = message; this.reportFailure(mission.id, mission.phase, message); }
       await this.event(mission, mission.phase, message, cancelled ? "warning" : "error");
     }).finally(() => { this.targets.delete(mission.target.id); this.jobs.delete(mission.id); this.controllers.delete(mission.id); });
     this.jobs.set(mission.id, job);
