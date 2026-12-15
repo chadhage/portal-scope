@@ -164,3 +164,136 @@ test("unclosed and non-executable HTML scripts are explicit source gaps", () => 
   assert.ok(calls.every(call => call.status === "UNRESOLVED"));
   assert.ok(calls.every(call => !call.reasons.some(reason => reason.includes("External script"))));
 });
+
+test("computed transport names, constants and CRLF preserve request and source evidence", () => {
+  const source = [
+    'const base = "/_api/fixture_orders";',
+    'window["jQuery"]["ajax"]({url: base, data: {$select: "fixture_name", $top: +2 + 3, $skip: -0, $count: true}});',
+    'window["fetch"]("/static/app.json");',
+    'const retained = $pages.webAPI.retrieveRecord;',
+  ].join("\r\n");
+  const calls = scanText("computed.js", source, tables);
+  assert.equal(calls.length, 2);
+  const [request, reference] = calls;
+  assert.equal(request!.status, "RESOLVED", request!.reasons.join("; "));
+  assert.equal(request!.line, 2);
+  assert.deepEqual(request!.columns, { fixture_order: ["fixture_name"] });
+  assert.deepEqual(Object.fromEntries(new URL(request!.url!, "https://fixture.invalid").searchParams), {
+    $select: "fixture_name", $top: "5", $skip: "0", $count: "true",
+  });
+  assert.equal(reference!.line, 4);
+  assert.equal(reference!.apiEvidence, "explicit");
+  assert.match(reference!.reasons.join("; "), /Raw SDK reference/);
+});
+
+test("OData traverses known navigation paths and retains errors for incomplete expressions", async t => {
+  const [related] = scanText("related.js",
+    `fetch("/_api/fixture_orders?$select=fixture_name&$filter=fixture_owner/fixture_label eq 'Ada'");`, tables);
+  assert.equal(related!.status, "RESOLVED", related!.reasons.join("; "));
+  assert.deepEqual(related!.columns, {
+    fixture_order: ["fixture_name", "fixture_ownerid"], fixture_person: ["fixture_label"],
+  });
+  for (const [path, reason] of [
+    ["/_api", /not a supported \/_api\/ resource/],
+    ["/_api/fixture_orders)?$select=fixture_name", /Unsupported OData resource path/],
+    ["/_api/fixture_orders?$select=fixture_name,", /Malformed or empty \$select/],
+    ["/_api/fixture_orders?$select=missing/another/fixture_label", /Missing navigation metadata/],
+    ["/_api/fixture_orders?$select=fixture_name&$expand=missing/another($select=fixture_label)", /Missing navigation metadata/],
+    ["/_api/fixture_orders?$select=fixture_name&$filter=fixture_status eq", /malformed \$filter/],
+    ["/_api/fixture_orders?$select=fixture_name&$filter=fixture_status @ 1", /malformed \$filter/],
+    ["/_api/fixture_orders?$select=fixture_name&$orderby=fixture_name,'open", /Malformed or empty \$orderby/],
+  ] as const) {
+    await t.test(path, () => {
+      const [request] = scanText("queries.js", `fetch(${JSON.stringify(path)});`, tables);
+      assert.equal(request!.status, "UNRESOLVED");
+      assert.match(request!.reasons.join("; "), reason);
+    });
+  }
+});
+
+test("relationship payloads map nested records and arrays of binding targets", () => {
+  const source = `$.ajax({type:"POST",url:"/_api/fixture_orders",data:{
+    fixture_owner: [{fixture_label:"first"}, {fixture_personid:"second"}],
+    "fixture_owner@odata.bind": ["/fixture_people(1)", "/fixture_people(2)"]
+  }});
+  $.ajax({type:"POST",url:"/_api/fixture_orders",data:{fixture_owner:{fixture_label:"single"}}});`;
+  const calls = scanText("relationships.js", source, tables);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(request => request.status), ["RESOLVED", "RESOLVED"], JSON.stringify(calls));
+  assert.deepEqual(calls.map(request => request.columns), [
+    { fixture_order: ["fixture_ownerid"], fixture_person: ["fixture_label", "fixture_personid"] },
+    { fixture_order: ["fixture_ownerid"], fixture_person: ["fixture_label"] },
+  ]);
+});
+
+test("incomplete write objects retain specific gaps instead of claiming known payloads", async t => {
+  for (const [payload, reason] of [
+    ['{"missing@odata.bind":"/fixture_people(1)"}', /Missing navigation metadata/],
+    ['{"fixture_owner@odata.bind":["/fixture_people(1)", null]}', /Unresolved @odata.bind target/],
+    ['{"@unrecognized": true}', /Unsupported payload annotation/],
+    [JSON.stringify('{"@unrecognized":true}'), /Unsupported payload annotation/],
+    ['{get fixture_name() { return "name"; }}', /Unsupported request object accessor/],
+  ] as const) {
+    await t.test(payload, () => {
+      const [request] = scanText("payload.js", `$.ajax({type:"POST",url:"/_api/fixture_orders",data:${payload}});`, tables);
+      assert.equal(request!.status, "UNRESOLVED");
+      assert.match(request!.reasons.join("; "), reason);
+    });
+  }
+});
+
+test("awaited responses and nested JSON callbacks preserve proven row projections", () => {
+  const source = `async function load() {
+    const pending = fetch("/_api/fixture_orders");
+    const response = await pending;
+    const body = await response.json();
+    const [, {fixture_name: name}] = body.value;
+    render(name, body.value.length);
+  }
+  async function loadOther() {
+    const response = await fetch("/_api/fixture_orders");
+    const decoded = response.json();
+    decoded.then(body => {
+      function show({label}) { render(label, body.value[0].fixture_status); }
+      show({label: "status"});
+    });
+  }`;
+  const calls = scanText("awaited.js", source, tables);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(request => request.status), ["RESOLVED", "RESOLVED"], JSON.stringify(calls));
+  assert.deepEqual(calls.map(request => request.responsePaths), ["fixture_name", "fixture_status"].map(column => [`value[].${column}`]));
+});
+
+test("response analysis reports unsupported transport, promise and destructuring uses", async t => {
+  for (const [source, reason] of [
+    [`async function load() { const response = await fetch("/_api/fixture_orders?$select=fixture_name"); render(response.blob); }`,
+      /Unsupported fetch Response access/],
+    [`const pending = fetch("/_api/fixture_orders?$select=fixture_name"); render(pending.value);`,
+      /Unsupported access to an unresolved response promise/],
+    [`$.ajax({url:"/_api/fixture_orders?$select=fixture_name",success([first]) { render(first); }});`,
+      /Unresolved response array destructuring/],
+    [`$.ajax({url:"/_api/fixture_orders?$select=fixture_name",success({["value"]: rows}) { render(rows); }});`,
+      /Computed response destructuring is unresolved/],
+    [`$.ajax({url:"/_api/fixture_orders?$select=fixture_name",success(data) { data.map(row => row.fixture_name); }});`,
+      /Response iteration is not over a known record collection/],
+  ] as const) {
+    await t.test(reason.source, () => {
+      const [request] = scanText("responses.js", source, tables);
+      assert.equal(request!.status, "UNRESOLVED");
+      assert.match(request!.reasons.join("; "), reason);
+    });
+  }
+});
+
+test("incrementing or deleting request options invalidates immutable request evidence", async t => {
+  for (const mutation of ["options.timeout++;", "--options.timeout;", "delete options.url;"]) {
+    await t.test(mutation, () => {
+      const source = `const options = {url:"/_api/fixture_orders?$select=fixture_name", timeout:100};
+        ${mutation}
+        $.ajax(options);`;
+      const [request] = scanText("mutations.js", source, tables);
+      assert.equal(request!.status, "UNRESOLVED");
+      assert.match(request!.reasons.join("; "), /Request object shape is not statically resolvable/);
+    });
+  }
+});

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ReadOnlyDataverseClient } from "../inventory/client.ts";
+import { inspectWebApiSettings } from "../inventory/settings.ts";
 import { collect, credentialFor, discoverSites } from "../cockpit/collect.ts";
 import { assessEnvironment } from "../cockpit/environment.ts";
 import type { Target } from "../cockpit/types.ts";
@@ -25,6 +26,25 @@ function transport(handler: (url: URL) => Response | Promise<Response>): typeof 
 }
 const definition = (name: string) => ({
   LogicalName: name, EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id`,
+});
+
+test("malformed and non-fields wildcards are retained without inferring an enabled table", () => {
+  const findings = inspectWebApiSettings([
+    { id: "ordinary", name: "Site/Description", value: "*" },
+    { id: "unscoped", name: "Webapi", value: "*" },
+    { id: "enabled", name: "Webapi/fixture_order/enabled", value: "*" },
+    { id: "fields", name: "Webapi/fixture_order/fields", value: "*" },
+  ]);
+  assert.deepEqual(findings.reasons, [
+    "Malformed Web API setting name: Webapi",
+    "Invalid Web API enabled value: Webapi/fixture_order/enabled",
+    "Unexpected wildcard in non-fields setting: Webapi/fixture_order/enabled",
+  ]);
+  assert.deepEqual(findings.wildcards.map(row => [row.setting.id, row.table, row.enabled, row.nameStatus]), [
+    ["unscoped", "(unknown)", "unknown", "malformed"],
+    ["enabled", "fixture_order", "unknown", "malformed"],
+    ["fields", "fixture_order", "unknown", "valid"],
+  ]);
 });
 
 test("reader follows complete GET pagination and distinguishes absent records from denied access", async () => {

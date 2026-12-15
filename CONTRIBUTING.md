@@ -151,7 +151,18 @@ npm run coverage:node
 npm run coverage:ui
 ```
 
-Node's experimental V8 report covers loaded application TypeScript and JavaScript modules and excludes dependencies, tests, fixtures and configuration. It does not include unloaded modules, PowerShell, CSS or frontend execution; callbacks executed in the browser by `page.evaluate` are not counted as covered by Node. The runtime browser integration tests skip when Chromium or a required graphical display is unavailable; a skipped test does not provide coverage. The separate UI report counts mapped original source lines with at least one executed generated segment; it is not statement, branch or function coverage and excludes unmapped lines. Neither metric establishes live tenant behavior or release qualification.
+Coverage must reach **95% in each facet**, not just in a combined total:
+
+| Facet | Gate |
+| --- | --- |
+| Core and local backend (`coverage:node:core`) | At least 95% each for Node lines, branches and functions |
+| Hosted backend (`coverage:node:hosted`) | At least 95% each for Node lines, branches and functions in the hosted modules and server entry point |
+| Local cockpit (`coverage:ui`) | At least 95% of mapped browser source lines in the local app and UI entry point |
+| Hosted cockpit (`coverage:ui`) | At least 95% of mapped browser source lines in the hosted app and UI entry point |
+
+Node V8 coverage counts loaded modules, not every file on disk. Dependencies, tests, fixtures and build configuration are excluded. Browser coverage counts an original source line when at least one of its generated segments ran; it does not measure unmapped lines or UI branches and functions. Installer scripts, HTML and CSS are not included in these percentages. These tests use fixtures: passing coverage does not establish live Azure, VDI or tenant behavior.
+
+The full Node coverage run limits test-file concurrency to two because the Windows PowerShell and Chromium integration fixtures can time out under heavier parallel load.
 
 For Windows setup changes, run `node --test tests\setup.test.ts` for isolated setup scenarios and `& ".\Start PortalScope.cmd" --check` to check the actual checkout. The latter does not verify live-environment access or start the server.
 
@@ -197,7 +208,7 @@ G1 checks wildcard settings, inventory completeness, and eligible allow lists. G
 
 ### Clean-checkout release validation
 
-[Local release validation CI](./.github/workflows/local-validation.yml) is configured for a fresh Windows checkout on stable Node 24 (within the package engine range). It runs `npm ci`, typecheck, the Node suite, a fresh build, Chromium installation, the isolated Playwright suite and the Node/UI coverage commands. It has read-only repository permissions, does not persist checkout credentials or use tenant secrets, and uploads command logs, browser reports and failure traces for 14 days. The npm lockfile pins installed packages; Node's stable 24.x line receives updates.
+[Local release validation CI](./.github/workflows/local-validation.yml) is configured for a fresh Windows checkout on stable Node 24 (within the package engine range). It runs `npm ci`, typecheck, a fresh build, Chromium installation, the isolated Playwright suite and the coverage gates, including the full Node test suite. It has read-only repository permissions, does not persist checkout credentials or use tenant secrets, and uploads command logs, browser reports and failure traces for 14 days. The npm lockfile pins installed packages; Node's stable 24.x line receives updates.
 
 Workflow configuration is not a successful CI run. A release reviewer must inspect the **actual run for the exact revision**, all step exit codes and artifacts; failed/missing jobs remain failures/gaps. Local mock results are not live qualification, independent business-user usability, clean-machine installation evidence or a production approval. Inspect artifacts before sharing and do not add tenant credentials or live endpoints to these tests.
 

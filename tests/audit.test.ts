@@ -113,3 +113,34 @@ test("caller audit reports malformed paths, duplicates and disabled related tabl
   assert.ok(result.failures.some(f => f.code === "DUPLICATE_CALLSITE"));
   assert.ok(result.failures.some(f => f.code === "TABLE_NOT_ENABLED" && f.table === "fixture_person"));
 });
+
+test("absent or unrelated settings cannot establish an enabled Web API inventory", () => {
+  const inv = inventory();
+  inv.settings = [];
+  assert.deepEqual(auditConfig(inv).failures.map(row => row.code), ["EMPTY_INVENTORY", "NO_ENABLED_TABLES"]);
+
+  inv.settings.push({ id: "ordinary", name: "Site/Title", value: "Sample site" },
+    { id: "diagnostics", name: "Webapi/error/innererror", value: "false" });
+  assert.deepEqual(auditConfig(inv).failures.map(row => row.code), ["NO_ENABLED_TABLES"]);
+  assert.equal(auditNames(inv).passed, true);
+});
+
+test("a missing view version and an empty column token are explicit audit findings", () => {
+  const inv = inventory();
+  inv.siteVersion = "unknown";
+  inv.tables[0]!.view = { id: "v1", public: true, active: true,
+    name: "Power Pages Web API Columns", columns: ["fixture_name"] };
+  inv.settings.push({ id: "v", name: "Webapi/fixture_order/UseFieldsFromView", value: "true" });
+  setFields(inv, "fixture_order", "fixture_name, ,fixture_status");
+  assert.ok(auditConfig(inv).failures.some(row => row.code === "UNRESOLVED_VIEW" && row.table === "fixture_order"));
+  assert.ok(auditNames(inv).failures.some(row => row.code === "INVALID_COLUMN" && row.message.includes("(empty)")));
+});
+
+test("source diagnostics and mismatched resource metadata independently fail caller coverage", () => {
+  const request = { ...call(), url: "/_api/fixture_people?$select=fixture_label" };
+  const source = scan([request]);
+  source.errors.push("One source file could not be collected.");
+  assert.deepEqual(auditCoverage(inventory(), source).failures.map(({ code, callSite }) => [code, callSite]), [
+    ["SCAN_INCOMPLETE", undefined], ["MISMATCHED_CALL_TABLE", request.id],
+  ]);
+});

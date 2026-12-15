@@ -170,7 +170,12 @@ test("unsupported calls block application until a review matches the source hash
   const incomplete = structuredClone(hostile);
   delete incomplete.plan;
   delete incomplete.scan;
-  assert.match(reportFor(incomplete), /Plan not recorded; exceptions have not been assessed/);
+  delete incomplete.inventory;
+  incomplete.error = "Source collection stopped before inventory was recorded.";
+  const incompleteHtml = reportFor(incomplete);
+  assert.match(incompleteHtml, /Plan not recorded; exceptions have not been assessed/);
+  assert.match(incompleteHtml, /Source scan not recorded/);
+  assert.match(incompleteHtml, /Source collection stopped before inventory was recorded/);
   await assert.rejects(engine.approve(blocked.id, blocked.plan.hash, true), /not ready/);
   const call = blocked.scan?.calls.find(row => row.status === "UNRESOLVED");
   assert.ok(call);
@@ -181,6 +186,14 @@ test("unsupported calls block application until a review matches the source hash
   const ready = await engine.resolve(blocked.id, { ...review, sourceHash: call.sourceHash });
   assert.equal(ready.status, "READY");
   assert.equal(ready.plan?.exceptions.length, 0);
+  const amended = await engine.resolve(blocked.id, { ...review, sourceHash: call.sourceHash,
+    columns: { fixture_order: ["fixture_name", "fixture_private"] } });
+  assert.equal(amended.resolutions.length, 1);
+  assert.ok(amended.plan?.changes[0]?.after.split(",").includes("fixture_private"));
+  assert.notEqual(amended.plan?.hash, ready.plan?.hash);
+  const reviewHtml = reportFor(amended);
+  assert.ok(reviewHtml.includes(`call ${call.id}; source SHA-256 ${call.sourceHash}`));
+  assert.doesNotMatch(reviewHtml, /Reviewed this synthetic dynamic request against its fixture/);
 });
 
 test("source collection extracts YAML callers with original file hashes and retains source-bound exclusions", async t => {
@@ -303,6 +316,54 @@ test("live approval is disabled before any credentials or settings write", async
   assert.equal(fixture.writes.length, 0);
 });
 
+test("reports distinguish no proposed changes from incomplete source and unsupported columns", async t => {
+  const fixture = await liveFixture(t);
+  for (const setting of fixture.settings) {
+    setting.value = fixture.fixtureInventory.settings.find(row => row.name === setting.name)!.value;
+  }
+  const created = await fixture.engine.create(fixture.target);
+  const unchanged = await fixture.engine.wait(created.id);
+  assert.equal(unchanged.status, "CONFIG_VERIFIED");
+  assert.deepEqual(unchanged.plan?.changes, []);
+  const unchangedHtml = reportFor(unchanged);
+  assert.match(unchangedHtml, /No changes proposed in this plan\. This does not establish a clean environment/);
+  assert.match(unchangedHtml, /signOff: UNKNOWN/);
+
+  await writeFile(join(fixture.sourcePath, "bad.yml"), "settings: [");
+  await writeFile(join(fixture.sourcePath, "site.js"),
+    'fetch("/_api/fixture_orders?$select=fixture_missing", {method: activeMethod});');
+  const next = await fixture.engine.create(fixture.target);
+  const blocked = await fixture.engine.wait(next.id);
+  assert.equal(blocked.status, "BLOCKED");
+  const html = reportFor(blocked);
+  assert.match(html, /SCAN_INCOMPLETE: Invalid YAML in bad\.yml/);
+  assert.match(html, /unknown method; fixture_orders; columns fixture_order: fixture_missing/);
+  assert.match(html, /INVALID_REQUEST_COLUMN:[^<]*; table fixture_order; call site\.js:/);
+  assert.equal(fixture.writes.length, 0);
+});
+
+test("source drift cannot reuse a locally reviewed call or a previously reviewed external plan", async t => {
+  const fixture = await liveFixture(t);
+  const source = join(fixture.sourcePath, "site.js");
+  const created = await fixture.engine.create(fixture.target);
+  const plan = await fixture.engine.wait(created.id);
+  const request = plan.scan!.calls[0]!;
+  const review = { callId: request.id, sourceHash: request.sourceHash, method: "GET" as const,
+    url: request.url!, entitySet: request.entitySet!, columns: request.columns,
+    note: "Confirmed navigation and requested columns in the local fixture.", confirmed: true as const };
+  const reviewed = await fixture.engine.resolve(plan.id, review);
+  assert.equal(reviewed.status, "READY");
+  await writeFile(source, `${syntheticSource}\n// a newly collected release is required`);
+  await assert.rejects(fixture.engine.resolve(plan.id, review), /Source has changed/);
+  await fixture.engine.verifyExternal(plan.id, reviewed.plan!.hash, true, "External process declared a settings update");
+  const result = await fixture.engine.wait(plan.id);
+  assert.equal(result.status, "FAILED");
+  assert.equal(result.verification?.complete, false);
+  assert.match(result.verification?.invalidationReasons?.join("; ") ?? "", /Source changed before verification/);
+  assert.equal(result.external?.outcome?.state, "UNKNOWN");
+  assert.equal(fixture.writes.length, 0);
+});
+
 test("sibling enabled-setting drift cannot result in a live write", async t => {
   const fixture = await liveFixture(t);
   const created = await fixture.engine.create(fixture.target);
@@ -379,6 +440,7 @@ test("engine cache retry retains unverified release/security coverage through re
   assert.equal(exported.verification?.runtime.find(row => row.name === "Release and security coverage")?.status, "UNVERIFIED");
   assert.ok(exported.exportEvidence?.missingDimensions.includes("provenance"));
   assert.ok(exported.exportEvidence?.missingDimensions.includes("columnSecurity"));
+  assert.match(reportFor(reloaded), /Cache refreshed; HTTP 200/);
   assert.equal(fixture.writes.length, 0);
 });
 
@@ -501,6 +563,7 @@ test("engine handoff is persisted expiring read-only and refuses fresh sibling d
   const drafted = await fixture.engine.draftHandoff(created.id);
   assert.ok(drafted.handoff);
   const manifest = drafted.handoff.manifest;
+  assert.deepEqual((await fixture.engine.draftHandoff(created.id)).handoff, drafted.handoff);
   const approved = await fixture.engine.approveHandoff(created.id, {
     target: manifest.target, planHash: manifest.planHash, artifactDigest: manifest.artifactDigest,
     confirmed: true, reviewer: "Fixture reviewer", note: "Reviewed settings-only fixture manifest",
@@ -511,10 +574,20 @@ test("engine handoff is persisted expiring read-only and refuses fresh sibling d
   const prepared = await fixture.engine.prepareHandoff(created.id, approvalId);
   assert.ok(prepared.handoff?.preparedAt);
   assert.equal((await new Store(fixture.store.directory).mission(created.id))?.handoff?.approval?.id, approvalId);
+  const source = join(fixture.sourcePath, "site.js");
+  await writeFile(source, `${syntheticSource}\n// updated after approval`);
+  await assert.rejects(fixture.engine.prepareHandoff(created.id, approvalId), /Source changed before handoff/);
+  assert.equal((await fixture.store.mission(created.id))?.handoff?.preparedAt, undefined);
+  await writeFile(source, syntheticSource);
   fixture.settings[0]!.value = "false";
   await assert.rejects(fixture.engine.prepareHandoff(created.id, approvalId), /drifted/);
   assert.equal((await fixture.store.mission(created.id))?.handoff?.preparedAt, undefined);
-  await fixture.engine.revokeHandoff(created.id, approvalId);
+  const revoked = await fixture.engine.revokeHandoff(created.id, approvalId);
+  assert.ok(revoked.handoff?.approval?.revokedAt);
+  assert.equal((await fixture.engine.revokeHandoff(created.id, approvalId)).handoff?.approval?.revokedAt, revoked.handoff.approval.revokedAt);
+  const revokedHtml = reportFor(revoked);
+  assert.ok(revokedHtml.includes(`Approval revoked</dt><dd>${revoked.handoff.approval.revokedAt}</dd>`));
+  assert.doesNotMatch(revokedHtml, /Fixture reviewer|Reviewed settings-only fixture manifest/);
   await assert.rejects(fixture.engine.prepareHandoff(created.id, approvalId), /revoked/);
   assert.equal(fixture.writes.length, 0);
 });
@@ -522,7 +595,16 @@ test("engine handoff is persisted expiring read-only and refuses fresh sibling d
 test("external outcomes survive restart and duplicate declarations never schedule application", async t => {
   const fixture = await liveFixture(t, true);
   const created = await fixture.engine.create(fixture.target);
-  await fixture.engine.wait(created.id);
+  const planned = await fixture.engine.wait(created.id);
+  assert.ok(planned.scan && planned.inventory);
+  planned.scan.provenance = {
+    contractVersion: 1, acquisition: "operator-local", status: "LINKED", sourceHash: planned.scan.sourceHash,
+    orgUrl: fixture.target.orgUrl, siteId: fixture.target.siteId, releaseId: "fixture-release",
+    artifactHash: sha("fixture release artifact"), buildId: "fixture-build",
+    evidenceReferences: ["fixture:release-record"], recordedAt: planned.createdAt,
+  };
+  planned.plan = makePlan(planned.target, planned.inventory, planned.scan, planned.resolutions);
+  await fixture.store.saveMission(planned);
   const draft = await fixture.engine.draftHandoff(created.id);
   const manifest = draft.handoff!.manifest;
   assert.equal(manifest.changes.length, 2);
@@ -531,12 +613,16 @@ test("external outcomes survive restart and duplicate declarations never schedul
     reviewer: "Fixture reviewer", note: "Reviewed both settings and local evidence",
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  await fixture.engine.prepareHandoff(created.id, approved.handoff!.approval!.id);
   const input = { declarationId: randomUUID(), artifactDigest: manifest.artifactDigest, planHash: manifest.planHash,
     declaredStatus: "PARTIAL" as const, confirmed: true as const, note: "External operator reports a partial outcome" };
+  await assert.rejects(fixture.engine.declareExternal(created.id, input), /prepared exact-target handoff/);
+  await fixture.engine.prepareHandoff(created.id, approved.handoff!.approval!.id);
+  await assert.rejects(fixture.engine.declareExternal(created.id, { ...input, artifactDigest: sha("other artifact") }),
+    /prepared exact-target handoff/);
   const declared = await fixture.engine.declareExternal(created.id, input);
   assert.equal(declared.external?.outcome?.state, "UNKNOWN");
   assert.equal(declared.applied.length, 0);
+  await assert.rejects(fixture.engine.verifyExternal(created.id, input.planHash, true, input.note), /versioned declaration already exists/);
   const restarted = new Engine(new Store(fixture.store.directory), new ProbeRuntime(fixture.store));
   assert.equal((await restarted.declareExternal(created.id, input)).external?.confirmedAt, declared.external?.confirmedAt);
   await assert.rejects(restarted.declareExternal(created.id, { ...input, declarationId: randomUUID() }), /already exists/);
@@ -546,6 +632,13 @@ test("external outcomes survive restart and duplicate declarations never schedul
   assert.equal(partial.external?.outcome?.state, "PARTIAL");
   assert.equal(partial.verification?.complete, false);
   assert.equal(partial.status, "FAILED");
+  const html = reportFor(partial);
+  assert.match(html, /Declared status<\/dt><dd>PARTIAL/);
+  assert.match(html, /Read-back outcome<\/dt><dd>PARTIAL/);
+  assert.match(html, /Declared release<\/dt><dd>fixture-release/);
+  assert.match(html, /provenance: UNVERIFIED/);
+  for (const setting of partial.external!.outcome!.settings) assert.ok(html.includes(`${setting.settingId}: ${setting.state}`));
+  assert.doesNotMatch(html, /External operator reports a partial outcome|Fixture reviewer/);
   const interrupted = { ...partial, status: "VERIFYING" as const };
   await fixture.store.saveMission(interrupted);
   await restarted.recover();

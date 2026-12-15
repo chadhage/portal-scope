@@ -24,6 +24,9 @@ test("known-empty denied and unsupported collection outcomes are distinguishable
   assert.equal(assessColumnSecurity(columnSecurityCollectionOutcome({ outcome: "denied", collectedAt })).collectionStatus, "denied");
   assert.equal(assessColumnSecurity(columnSecurityCollectionOutcome({ outcome: "unsupported", collectedAt })).collectionStatus, "unsupported");
   assert.throws(() => columnSecurityCollectionOutcome({ outcome: "collected", collectedAt }), /evidence references/);
+  assert.throws(() => columnSecurityCollectionOutcome({
+    outcome: "denied", collectedAt, controls: [{ id: "one", table: "account", column: "name", roleIds: [], privileges: ["read"] }],
+  }), /Uncollected column controls/);
 });
 
 test("imported column PASS stays unverified and survives environment intake serialization", () => {

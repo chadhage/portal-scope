@@ -39,10 +39,6 @@ jobs:
         run: |
           npm run typecheck 2>&1 | Tee-Object -FilePath validation-typecheck.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Node suite (synthetic and mocked only)
-        run: |
-          npm test 2>&1 | Tee-Object -FilePath validation-node.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fresh application build
         run: |
           if (Test-Path dist) { Remove-Item -Recurse -Force dist }
@@ -56,10 +52,16 @@ jobs:
         run: |
           npm run runtime -- --reporter=list,html,junit 2>&1 | Tee-Object -FilePath validation-browser.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Node and browser UI coverage
+      - name: Full Node suite and core backend coverage (95%)
         run: |
-          npm run coverage:node 2>&1 | Tee-Object -FilePath validation-node-coverage.log
+          npm run coverage:node:core 2>&1 | Tee-Object -FilePath validation-core-coverage.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Hosted backend coverage (95%)
+        run: |
+          npm run coverage:node:hosted 2>&1 | Tee-Object -FilePath validation-hosted-coverage.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Local and hosted browser coverage (95% each)
+        run: |
           npm run coverage:ui 2>&1 | Tee-Object -FilePath validation-ui-coverage.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain local validation evidence (not live qualification)

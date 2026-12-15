@@ -106,9 +106,18 @@ test("target profiles and journeys enforce target ownership and production safet
   assert.equal((await post(`/api/targets/${uat.id}/journeys`, { ...journey, steps: [
     { action: "fill", selector: "#password", value: "not-a-secret" }, ...journey.steps,
   ] })).status, 422);
+  const missingAssertion = await post(`/api/targets/${uat.id}/journeys`, { ...journey, steps: [
+    { action: "goto", path: "/feature" },
+  ] });
+  assert.equal(missingAssertion.status, 422);
+  assert.match((await missingAssertion.json() as { error: string }).error, /feature-specific visible assertion/);
+  assert.deepEqual(await cockpit.store.journeys(), []);
   const saved = await post(`/api/targets/${uat.id}/journeys`, journey);
   assert.equal(saved.status, 201);
-  assert.equal((await saved.json() as { targetId: string }).targetId, uat.id);
+  const { id, targetId } = await saved.json() as { id: string; targetId: string };
+  assert.equal(targetId, uat.id);
+  const revision = { ...journey, id, steps: [{ action: "text", selector: "#feature", text: "Ready" }] };
+  assert.equal((await post(`/api/targets/${uat.id}/journeys`, revision)).status, 201);
   const prodProfile = await post(`/api/targets/${prod.id}/profiles`, { name: "Anonymous", anonymous: true });
   const prodId = (await prodProfile.json() as { id: string }).id;
   const denied = await post(`/api/targets/${prod.id}/journeys`, { ...journey, profileId: prodId, steps: [
@@ -116,7 +125,7 @@ test("target profiles and journeys enforce target ownership and production safet
   ] });
   assert.equal(denied.status, 422);
   assert.match((await denied.json() as { error: string }).error, /Production journeys/);
-  assert.equal((await cockpit.store.journeys()).length, 1);
+  assert.deepEqual((await cockpit.store.journeys()).map(row => ({ id: row.id, steps: row.steps })), [{ id, steps: revision.steps }]);
 });
 
 test("synthetic mission routes support review, snippets, approval and evidence", async t => {

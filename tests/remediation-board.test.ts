@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -11,7 +10,7 @@ const execute = promisify(execFile);
 const moduleUrl = pathToFileURL(resolve("tools", "remediation-board.mjs")).href;
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "portalscope-board-"));
+  const root = await mkdtemp(resolve(".portalscope-board-"));
   const data = join(root, "evidence", "remediation");
   await mkdir(data, { recursive: true });
   await mkdir(join(root, "docs"));
@@ -64,5 +63,53 @@ test("Kanban enforces one-piece WIP, ownership and real external qualification",
     await assert.rejects(run(), /External qualification requires a reference/);
     await write("purple", { cards: [{ id: "P01", status: "Blocked" }] });
     await assert.rejects(run(), /Invalid status: P01/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Kanban preserves fallback activity and integration next actions without upgrading live claims", async () => {
+  const { root, run, write } = await fixture();
+  try {
+    await write("activity", { purple: { cards: [
+      { id: "P01", status: "Done", evidence: [{ test: "synthetic regression", result: "passed" }] },
+      { id: "P02", status: "In progress", nextAction: "Complete the local reconciliation." },
+    ] } });
+    await write("integration", { accepted: ["P01"], pending: { P02: "Integration review takes priority." } });
+    await run();
+    const markdown = await readFile(join(root, "docs", "remediation-kanban.md"), "utf8");
+    assert.match(markdown, /\{"test":"synthetic regression","result":"passed"\}/);
+    assert.match(markdown, /Integration review takes priority/);
+    assert.doesNotMatch(markdown, /Complete the local reconciliation/);
+    const { cards } = JSON.parse(await readFile(join(root, "evidence", "remediation", "board.json"), "utf8"));
+    assert.deepEqual(cards.map(({ id, status }: { id: string; status: string }) => [id, status]), [
+      ["P01", "Done"], ["P02", "In progress"], ["P03", "To do"],
+    ]);
+
+    await write("purple", { cards: [] });
+    await assert.rejects(run(), /Accepted card is not evidenced Done: P01/);
+    assert.equal(await readFile(join(root, "docs", "remediation-kanban.md"), "utf8"), markdown);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("invalid board policy or owner data fails before publishing", async t => {
+  const { root, run, write } = await fixture();
+  try {
+    const card = { id: "P01", owner: "purple", title: "Bind identity", kind: "local", acceptance: "Wrong org fails." };
+    const valid = { columns: ["To do", "In progress", "Done"], policy: { wipLimitPerOwner: 1 } };
+    for (const [catalog, error] of [
+      [{ ...valid, policy: { wipLimitPerOwner: 2 }, cards: [card] }, /one-card WIP limit/],
+      [{ ...valid, cards: [{ ...card, owner: "unknown" }] }, /Unknown card owner: P01/],
+      [{ ...valid, cards: [{ ...card, kind: "unknown" }] }, /Unknown evidence class: P01/],
+      [{ ...valid, cards: [card, card] }, /Duplicate card: P01/],
+    ] as const) {
+      await t.test(error.source, async () => {
+        await write("cards", catalog);
+        await assert.rejects(run(), error);
+        await assert.rejects(readFile(join(root, "evidence", "remediation", "board.json"), "utf8"), { code: "ENOENT" });
+      });
+    }
+    await write("cards", { ...valid, cards: [card] });
+    await writeFile(join(root, "evidence", "remediation", "purple.json"), "{bad");
+    await assert.rejects(run(), /SyntaxError/);
+    await assert.rejects(readFile(join(root, "docs", "remediation-kanban.md"), "utf8"), { code: "ENOENT" });
   } finally { await rm(root, { recursive: true, force: true }); }
 });

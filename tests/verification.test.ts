@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeCacheRetry, releaseSecurityWarning, scopedDimensions } from "../cockpit/verification.ts";
+import { mergeCacheRetry, normalizeReleaseSecurityWarnings, redactEvidence, releaseSecurityWarning, scopedDimensions } from "../cockpit/verification.ts";
 import type { RuntimeCheck } from "../cockpit/types.ts";
 import { inventory, scan } from "../fixtures/factory.ts";
 import { columnDenialStatus } from "../cockpit/runtime.ts";
@@ -16,6 +16,22 @@ test("cache retry preserves mandatory warnings and never replays journey claims"
   assert.equal(reloaded.find(row => row.name === releaseSecurityWarning().name)?.status, "UNVERIFIED");
   assert.equal(reloaded.filter(row => row.name === journey.name).length, 1);
   assert.equal(reloaded.find(row => row.name === mutation.name)?.status, "UNVERIFIED");
+});
+
+test("read-only retry suppresses coverage placeholders only for a profile with a passing journey", () => {
+  const journey: RuntimeCheck = { name: "Search [journey:reader:one]", profile: "Reader", status: "PASS", message: "Observed once" };
+  const previousFailure: RuntimeCheck = { ...journey, name: "Search [journey:viewer:one]", profile: "Viewer", status: "FAIL" };
+  const placeholder: RuntimeCheck = { name: "Profile coverage [coverage:reader]", profile: "Reader", status: "UNVERIFIED", message: "Not replayed" };
+  const unresolvedProfile = { ...placeholder, name: "Profile coverage [coverage:viewer]", profile: "Viewer" };
+  const passingWarning = { ...releaseSecurityWarning(), status: "PASS" as const };
+  const merged = mergeCacheRetry([journey, previousFailure], [placeholder, unresolvedProfile, passingWarning]);
+  assert.deepEqual(merged, [unresolvedProfile, journey, previousFailure, releaseSecurityWarning()]);
+  assert.deepEqual(normalizeReleaseSecurityWarnings([...merged, passingWarning]), merged);
+});
+
+test("malformed URLs are redacted rather than copied to exported warning text", () => {
+  const warnings = ["Unavailable https://[invalid-host/private-query?token=sample"];
+  assert.deepEqual(redactEvidence(warnings), ["Unavailable [redacted URL]"]);
 });
 
 test("configuration PASS cannot collapse unknown legacy security release runtime or sign-off dimensions", () => {
@@ -38,6 +54,8 @@ test("configuration PASS cannot collapse unknown legacy security release runtime
   assert.equal(imported.provenance.status, "UNVERIFIED");
   assert.equal(scopedDimensions({ mode: "live", inventory: inv, scan: source },
     { ...verified, securityUnchanged: false }).columnSecurity.status, "FAIL");
+  assert.equal(scopedDimensions({ mode: "live", inventory: inv, scan: source },
+    { ...verified, gates: [{ id: "G1", passed: false, failures: [] }] }).configuration.status, "FAIL");
 });
 
 test("only explicit field-policy denial can pass a negative column probe", () => {

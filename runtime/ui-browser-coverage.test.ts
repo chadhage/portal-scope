@@ -1,27 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { resolve, extname } from "node:path";
-import { readdir } from "node:fs/promises";
-import { build } from "vite";
+import { extname } from "node:path";
+import { readFile } from "node:fs/promises";
 import { chromium, expect } from "@playwright/test";
-import { SourceMapConsumer } from "source-map-js";
 import { inventory, scan, setFields } from "../fixtures/factory.ts";
 import { makePlan } from "../cockpit/plan.ts";
 import { journeySchema, summarize, type Mission, type Target } from "../cockpit/types.ts";
+import { assertUiCoverage, buildCoverageUi } from "./ui-coverage-harness.ts";
 
 // Run with: node --test runtime/ui-browser-coverage.test.ts
 // The build and its source maps stay in memory; the server listens on an ephemeral port.
 test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_000 }, async () => {
-  const built = await build({
-    configFile: false, root: resolve("cockpit", "ui"), logLevel: "silent",
-    define: { __PORTALSCOPE_BUILD__: JSON.stringify("coverage-test") },
-    build: { write: false, sourcemap: true, minify: false },
-  });
-  assert(!Array.isArray(built) && "output" in built);
-  const assets = new Map(built.output.map(item => ["/" + item.fileName, item.type === "asset" ? item.source : item.code]));
-  const js = built.output.find(item => item.type === "chunk" && item.isEntry);
-  assert(js && js.type === "chunk" && js.map, "entry bundle and source map must exist");
+  const ui = await buildCoverageUi(false);
+  const { assets } = ui;
 
   const target: Target = {
     id: "10000000-0000-4000-8000-000000000001", name: "Fixture website", environment: "uat",
@@ -46,6 +38,8 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
   let journeys: unknown[] = [];
   const requests: { path: string; body: unknown }[] = [];
   let rejectState = false;
+  let reportDenied = true;
+  let historyDiagnostics: { missionId: string; filename: string; code: string; message: string }[] = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
     const reply = (status: number, body: unknown) => {
@@ -59,10 +53,15 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       if (url.pathname === "/api/state") {
         if (rejectState) return reply(401, { error: "Expired test key" });
         return reply(200, { targets: [target], missions: [summarize(mission)], profiles, journeys,
-          capabilities: [{ name: "Fixture CLI", available: false, detail: "Not installed" }], historyDiagnostics: [] });
+          capabilities: [{ name: "Fixture CLI", available: false, detail: "Not installed" }], historyDiagnostics });
       }
-      if (url.pathname === "/api/missions" && req.method === "POST") return reply(202, mission);
+      if (url.pathname === "/api/targets" && req.method === "POST") return reply(201, target);
+      if (url.pathname === "/api/missions" && req.method === "POST") {
+        if (mission.status === "CANCELLED") mission = { ...mission, status: "READY", phase: "approve" };
+        return reply(202, mission);
+      }
       if (url.pathname === `/api/missions/${mission.id}`) return reply(200, mission);
+      if (url.pathname === `/api/missions/${mission.id}/resolve`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/approve`) {
         mission = { ...mission, status: "VERIFIED", phase: "verify",
           applied: plan.changes.map(c => ({ settingId: c.settingId, name: c.name, value: c.after, at: target.createdAt })),
@@ -71,6 +70,15 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
         return reply(200, mission);
       }
       if (url.pathname === `/api/missions/${mission.id}/evidence`) return reply(200, { fixture: true });
+      if (url.pathname === `/api/missions/${mission.id}/report`) {
+        if (req.headers.authorization !== "Bearer test-key") return reply(401, { error: "Missing fixture key" });
+        if (reportDenied) return reply(403, { error: "Report export denied by fixture" });
+        res.writeHead(200, { "Content-Type": "text/html" }); return res.end("<h1>CAB fixture report</h1>");
+      }
+      if (url.pathname === `/api/missions/${mission.id}/cancel`) {
+        mission = { ...mission, status: "CANCELLED" };
+        return reply(202, { requested: true });
+      }
       if (url.pathname === `/api/missions/${mission.id}/verify`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/external-verify`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/snippet`) return reply(200, { file: "synthetic.js", firstLine: 1, text: "fixture source", hash: "a".repeat(64) });
@@ -120,13 +128,21 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
     await page.getByRole("button", { name: "Connect website", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Connect and analyze a website" });
-    await dialog.getByLabel("Dataverse organization URL").fill(target.orgUrl);
-    await dialog.getByRole("button", { name: "Discover websites" }).click();
-    await dialog.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
-    await expect(dialog.getByLabel("Website ID")).toHaveValue(target.siteId);
-    await expect(dialog.getByLabel("Power Pages site URL")).toHaveValue(target.siteUrl);
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    const connection = page.getByRole("dialog", { name: "Connect and analyze a website" });
+    await connection.getByLabel("Dataverse organization URL").fill(target.orgUrl);
+    await connection.getByRole("button", { name: "Discover websites" }).click();
+    await connection.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+    await expect(connection.getByLabel("Website ID")).toHaveValue(target.siteId);
+    await expect(connection.getByLabel("Power Pages site URL")).toHaveValue(target.siteUrl);
+    await connection.getByLabel("Target label").fill(target.name);
+    await connection.getByLabel("Dedicated website source directory").fill(target.sourcePath!);
+    await connection.getByRole("button", { name: "Connect & analyze" }).click();
+    await expect(connection).not.toBeVisible();
+    assert.deepEqual(requests.find(r => r.path === "/api/targets")?.body, {
+      name: target.name, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId, environment: "uat",
+      dataModel: "standard", sourceMode: "local", sourcePath: target.sourcePath, credential: "azure-cli", monitorMinutes: 0,
+    });
+    assert.deepEqual(requests.find(r => r.path === "/api/missions")?.body, { targetId: target.id });
 
     await page.getByRole("button", { name: "Try synthetic mission", exact: true }).click();
     await expect(page.getByText("SYNTHETIC TRAINING / NOT LIVE EVIDENCE")).toBeVisible();
@@ -137,7 +153,17 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await page.getByRole("button", { name: "Inspect / review" }).first().click();
     const review = page.getByRole("dialog", { name: "Inspect and resolve a source-bound caller" });
     await expect(review.locator("pre")).toContainText("fixture source");
-    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await review.getByLabel("Entity set").selectOption("fixture_orders");
+    await review.getByLabel("Actual API URL").fill("/_api/fixture_orders?$select=fixture_name");
+    await review.getByLabel("Review evidence / explanation").fill("Confirmed the actual fixture request and columns.");
+    await review.getByRole("checkbox").check();
+    await review.getByRole("button", { name: "Save review & re-evaluate" }).click();
+    await expect(review).not.toBeVisible();
+    assert.deepEqual(requests.find(r => r.path.endsWith("/resolve"))?.body, {
+      callId: scanned.calls[0]!.id, sourceHash: scanned.calls[0]!.sourceHash, kind: "resolve",
+      url: "/_api/fixture_orders?$select=fixture_name", method: "GET", entitySet: "fixture_orders",
+      columns: scanned.calls[0]!.columns, note: "Confirmed the actual fixture request and columns.", confirmed: true,
+    });
     await page.getByRole("navigation", { name: "Current mission" }).getByRole("button", { name: "Change plans" }).click();
     await expect(page.getByText("Webapi/fixture_order/fields", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Review batch", exact: true }).click();
@@ -153,6 +179,25 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(page.getByText("Only fixture")).toBeVisible();
 
     const nav = page.getByRole("navigation", { name: "Operations" });
+    await nav.getByRole("button", { name: "Command center" }).click();
+    const cab = page.getByRole("button", { name: "Download printable CAB report" });
+    await cab.click();
+    await expect(page.getByRole("alert")).toContainText("Report export denied by fixture");
+    reportDenied = false;
+    const html = page.waitForEvent("download");
+    await cab.click();
+    const report = await html;
+    assert.equal(report.suggestedFilename(), `portalscope-${mission.id}-report.html`);
+    assert.equal(await readFile(await report.path(), "utf8"), "<h1>CAB fixture report</h1>");
+    const json = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download mission evidence" }).click();
+    const evidence = await json;
+    assert.equal(evidence.suggestedFilename(), `mission-${mission.id}-synthetic.json`);
+    assert.deepEqual(JSON.parse(await readFile(await evidence.path(), "utf8")), { fixture: true });
+
+    historyDiagnostics = [{ missionId: mission.id, filename: "fixture-record.json", code: "INVALID", message: "Invalid record" }];
+    await expect(page.getByRole("alert")).toContainText("fixture-record.json");
+    historyDiagnostics = [];
     await nav.getByRole("button", { name: "Connections & sessions" }).click();
     await page.getByRole("button", { name: "Watch every 30 min" }).click();
     await expect(page.getByRole("button", { name: "Stop watch" })).toBeVisible();
@@ -204,6 +249,16 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       planHash: plan.hash, confirmed: true, note: "Mock declaration for a fixture only.",
       productionConfirmation: `APPLY PROD ${target.siteId}`,
     });
+    mission = { ...mission, status: "VERIFYING", phase: "verify" };
+    const stop = page.getByRole("button", { name: "Stop mission" });
+    await expect(stop).toBeVisible();
+    page.once("dialog", prompt => prompt.accept());
+    await stop.click();
+    const recollect = page.getByRole("button", { name: "Recollect" });
+    await expect(recollect).toBeVisible();
+    assert.deepEqual(requests.find(r => r.path.endsWith("/cancel"))?.body, { confirmed: true });
+    await recollect.click();
+    await expect(page.getByRole("button", { name: "View manual batch" })).toBeVisible();
     await page.getByRole("button", { name: "Lock cockpit" }).click();
     await expect(page.getByRole("heading", { name: "Unlock your local cockpit" })).toBeVisible();
     assert.equal(await page.evaluate(() => sessionStorage.getItem("power-pages-cockpit-key")), null);
@@ -213,46 +268,7 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     assert.equal(await page.evaluate(() => sessionStorage.getItem("power-pages-cockpit-key")), null);
     assert.deepEqual(errors, []);
 
-    const coverage = await page.coverage.stopJSCoverage();
-    const entries = coverage.filter(item => new URL(item.url).pathname === "/" + js.fileName);
-    assert(entries.length, "Chromium did not report coverage for the entry bundle");
-    const ranges = entries.map(entry => entry.functions.flatMap(fn => fn.ranges));
-    const lines = js.code.split("\n");
-    const starts: number[] = [];
-    let offset = 0;
-    for (const line of lines) { starts.push(offset); offset += line.length + 1; }
-    const consumer = new SourceMapConsumer(js.map.toString());
-    const mapped = new Map<string, Map<number, boolean>>();
-    consumer.eachMapping(mapping => {
-      if (!mapping.source || !mapping.originalLine || mapping.originalColumn == null) return;
-      // These paths are relative to the in-memory dist/assets bundle.
-      const file = /^\.\.\/\.\.\/(App\.tsx|main\.tsx)$/.exec(mapping.source.replaceAll("\\", "/"))?.[1];
-      if (!file) return;
-      const start = starts[mapping.generatedLine - 1];
-      assert(start !== undefined, "Source-map position falls outside the generated bundle");
-      const point = start + mapping.generatedColumn;
-      const covered = ranges.some(scriptRanges => {
-        const enclosing = scriptRanges.filter(range => range.startOffset <= point && point < range.endOffset)
-          .sort((a, b) => (a.endOffset - a.startOffset) - (b.endOffset - b.startOffset) || a.count - b.count);
-        return (enclosing[0]?.count ?? 0) > 0;
-      });
-      const sourceLines = mapped.get(file) ?? new Map<number, boolean>();
-      sourceLines.set(mapping.originalLine, (sourceLines.get(mapping.originalLine) ?? false) || covered);
-      mapped.set(file, sourceLines);
-    });
-    const sourceFiles = (await readdir(resolve("cockpit", "ui"))).filter(name => /\.[jt]sx?$/.test(name) && !name.endsWith(".d.ts"));
-    let total = 0, hit = 0;
-    for (const file of sourceFiles) {
-      const mappedLines = mapped.get(file);
-      assert(mappedLines?.size, `No source map entries for ${file}; refusing a misleading denominator`);
-      const hits = [...mappedLines.values()].filter(Boolean).length;
-      total += mappedLines.size; hit += hits;
-      console.log(`COVERAGE ${file}: ${hits}/${mappedLines.size} mapped lines (${(100 * hits / mappedLines.size).toFixed(2)}%)`);
-      assert(hits / mappedLines.size > 0.9, `${file} mapped-line coverage must exceed 90%`);
-    }
-    console.log(`COVERAGE cockpit/ui: ${hit}/${total} mapped lines (${(100 * hit / total).toFixed(2)}%)`);
-    console.log("Metric: original source lines with at least one source-map segment whose generated offset was executed; not statement, branch, or function coverage.");
-    console.log("Denominator excludes source lines without mappings; HTML and CSS are not measured.");
+    assertUiCoverage(ui, await page.coverage.stopJSCoverage(), ["App.tsx", "main.tsx"], "local UI");
   } finally {
     await browser?.close();
     await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));
