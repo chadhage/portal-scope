@@ -142,3 +142,37 @@ test("the hosted entrypoint serves readiness locally and serializes retention wo
   t.mock.timers.tick(interval);
   assert.equal(sweep.mock.callCount(), 3, "shutdown clears the periodic sweep");
 });
+
+test("the hosted entrypoint reports shutdown failure and sets a failing exit status", async t => {
+  const directory = await mkdtemp(resolve(".hosted-entrypoint-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  environment(t, { PORTALSCOPE_DATA_DIR: directory, PORT: undefined });
+  const previousExitCode = process.exitCode;
+  const error = t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  t.mock.method(HostedApi.prototype, "stop", async () => { throw new Error("sensitive shutdown failure"); });
+  let server!: Server;
+  let listening!: () => void;
+  const ready = new Promise<void>(resolve => { listening = resolve; });
+  const originalListen = Server.prototype.listen as (this: Server, port: number, host: string, callback: () => void) => Server;
+  t.mock.method(Server.prototype, "listen", function (this: Server, _port: number, _host: string, callback: () => void) {
+    server = this;
+    return originalListen.call(this, 0, "127.0.0.1", () => { callback(); listening(); });
+  });
+  const signals = ["SIGINT", "SIGTERM"] as const;
+  const before = signals.map(signal => process.listeners(signal));
+  const listener = (index: number) => process.listeners(signals[index]!).filter(handler => !before[index]!.includes(handler));
+  t.after(async () => {
+    process.exitCode = previousExitCode;
+    for (const [index, signal] of signals.entries()) for (const handler of listener(index)) process.off(signal, handler);
+    if (server?.listening) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  });
+  await import(`${entrypoint.href}?shutdown-failure`);
+  await ready;
+  const closed = once(server, "close");
+  (listener(0)[0] as () => void)();
+  await closed;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(error.mock.calls.map(call => call.arguments[0]), ["Hosted shutdown did not complete cleanly."]);
+});

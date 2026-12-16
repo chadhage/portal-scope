@@ -32,8 +32,10 @@ test("Windows preflight and setup report missing dependencies and verify install
       'if "%PREFLIGHT_CI_EXIT%"=="2" echo npm error request to https://example.invalid/package.tgz?sig=example-signature failed 1>&2',
       'if not "%PREFLIGHT_CI_EXIT%"=="0" exit /b %PREFLIGHT_CI_EXIT%',
       "echo done>.ci-done",
+      'if "%PREFLIGHT_CORRUPT_AFTER_CI%"=="1" echo {}>node_modules\\.package-lock.json',
       "exit /b 0",
       ":build",
+      'if not "%PREFLIGHT_BUILD_EXIT%"=="0" exit /b %PREFLIGHT_BUILD_EXIT%',
       "echo done>.build-done",
       "exit /b 0",
       "",
@@ -50,10 +52,11 @@ test("Windows preflight and setup report missing dependencies and verify install
     await writeFile(join(directory, "node_modules", "@playwright", "test", "index.mjs"),
       'export const chromium = { executablePath: () => "chromium.exe", launch: async () => ({ close: async () => {} }) };');
 
-    function run(treeExit: number, checkOnly = true, ciExit = 0) {
+    function run(treeExit: number, checkOnly = true, ciExit = 0, buildExit = 0, corruptAfterCi = false) {
       return spawnSync(process.execPath, ["tools\\setup.mjs", ...(checkOnly ? ["--check"] : [])], {
         cwd: directory, encoding: "utf8",
-        env: { ...process.env, PREFLIGHT_LS_EXIT: String(treeExit), PREFLIGHT_CI_EXIT: String(ciExit) },
+        env: { ...process.env, PREFLIGHT_LS_EXIT: String(treeExit), PREFLIGHT_CI_EXIT: String(ciExit),
+          PREFLIGHT_BUILD_EXIT: String(buildExit), PREFLIGHT_CORRUPT_AFTER_CI: corruptAfterCi ? "1" : "0" },
       });
     }
     const ready = run(0);
@@ -84,6 +87,18 @@ test("Windows preflight and setup report missing dependencies and verify install
     assert.match(tlsFailure.stderr, /npm could not validate the download certificate/);
     assert.match(tlsFailure.stderr, /NODE_USE_SYSTEM_CA/);
     assert.doesNotMatch(tlsFailure.stderr, /example-signature/);
+    await assert.rejects(access(join(directory, ".build-done")), { code: "ENOENT" });
+
+    const invalidInstall = run(1, false, 0, 0, true);
+    assert.equal(invalidInstall.status, 1, invalidInstall.stderr);
+    assert.match(invalidInstall.stderr, /Dependency verification failed after installation/);
+    await assert.rejects(access(join(directory, ".build-done")), { code: "ENOENT" });
+    await unlink(join(directory, ".ci-done"));
+    await writeFile(join(directory, "node_modules", ".package-lock.json"), JSON.stringify({ packages: { "node_modules/@playwright/test": packageEntry } }));
+    const failedBuild = run(0, false, 0, 1);
+    assert.equal(failedBuild.status, 1);
+    assert.match(failedBuild.stderr, /The build failed/);
+    assert.doesNotMatch(failedBuild.stdout, /Core setup is ready/);
     await assert.rejects(access(join(directory, ".build-done")), { code: "ENOENT" });
 
     const installed = run(1, false);

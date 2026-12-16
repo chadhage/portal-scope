@@ -12,6 +12,7 @@ import { HostedApi } from "../cockpit/hosted-api.ts";
 import { HostedAuthorization } from "../cockpit/hosted-auth.ts";
 import { inviteRole, loadHostedConfig } from "../cockpit/hosted-config.ts";
 import { HostedRuntime } from "../cockpit/hosted-runtime.ts";
+import { Engine } from "../cockpit/engine.ts";
 import { Runtime } from "../cockpit/runtime.ts";
 import { Store } from "../cockpit/store.ts";
 import { journeySchema } from "../cockpit/types.ts";
@@ -365,6 +366,76 @@ test("hosted requests validate media type, JSON and upload budgets before starti
   assert.equal(source.status, 413);
   assert.match((await source.json()).error, /source must not exceed 2 MiB/);
   assert.deepEqual(await readdir(join(workspace(directory), "sources")), []);
+});
+
+test("hosted upload is removed and the workspace is released if mission startup fails", async t => {
+  const { directory, open } = await fixture(t);
+  const api = new HostedApi(config(directory), noNetwork);
+  const { call } = await open(api);
+  const error = t.mock.method(console, "error", () => {});
+  const save = t.mock.method(Store.prototype, "saveTarget", async () => { throw new Error("sensitive fixture failure"); });
+  const response = await call("/missions", {
+    mode: "live", targetId: target.id, files: [{ path: "scripts/site.js", text: "fixture" }],
+  });
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "The hosted operation failed. Check the service logs." });
+  assert.deepEqual(await readdir(join(workspace(directory), "sources")), []);
+  assert.ok(error.mock.calls.some(call => String(call.arguments[0]).includes("hosted-request")));
+  assert.ok(error.mock.calls.every(call => !String(call.arguments[0]).includes("sensitive fixture failure")));
+  save.mock.restore();
+  const next = await call("/missions", { mode: "synthetic" });
+  assert.equal(next.status, 202);
+  const { id } = await next.json();
+  await waitForMission(call, id, "READY");
+});
+
+test("hosted timeout reports cancellation, browser and mission cleanup failures without retaining capacity", async t => {
+  const { directory, open } = await fixture(t);
+  const api = new HostedApi(config(directory), noNetwork);
+  const { call } = await open(api);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const originalWait = Engine.prototype.wait;
+  const wait = t.mock.method(Engine.prototype, "wait", async function (this: Engine, id: string) {
+    await originalWait.call(this, id);
+    await gate;
+    throw new Error("sensitive persistence failure");
+  });
+  const cancel = t.mock.method(Engine.prototype, "cancel", () => { throw new Error("sensitive cancellation failure"); });
+  const close = t.mock.method(HostedRuntime.prototype, "close", async () => { throw new Error("sensitive browser failure"); });
+  const shutdown = t.mock.method(Engine.prototype, "shutdown", async () => { throw new Error("sensitive cleanup failure"); });
+  const errors = t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const response = await call("/missions", { mode: "synthetic" });
+    assert.equal(response.status, 202);
+    const { id } = await response.json();
+    t.mock.timers.tick(20 * 60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(cancel.mock.calls[0]?.arguments, [id]);
+    assert.equal(close.mock.callCount(), 1);
+    release();
+    await assert.rejects(wait.mock.calls[0]!.result!, /sensitive persistence failure/);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(shutdown.mock.callCount(), 1);
+    const messages = errors.mock.calls.map(call => String(call.arguments[0]));
+    for (const message of ["Hosted mission cancellation failed.", "Hosted browser shutdown failed.",
+      "Hosted mission persistence failed. The next request will attempt recovery.", "Hosted mission cleanup failed."]) {
+      assert.ok(messages.includes(message), message);
+    }
+    assert.ok(messages.every(message => !message.includes("sensitive")));
+  } finally {
+    release();
+    t.mock.timers.reset();
+  }
+  wait.mock.restore();
+  cancel.mock.restore();
+  close.mock.restore();
+  shutdown.mock.restore();
+  const next = await call("/missions", { mode: "synthetic" });
+  assert.equal(next.status, 202);
+  const { id } = await next.json();
+  await waitForMission(call, id, "READY");
 });
 
 test("hosted missions support source-bound review, dry-run simulation and read-only re-verification", async t => {
