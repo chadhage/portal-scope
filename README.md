@@ -194,6 +194,7 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 - **TypeScript fails to run directly:** check `node --version` against the declared engine range and rerun `npm ci` if dependencies are missing.
 - **Tab locked or access key lost:** use the [local reopen command](#recover-a-locked-tab) with the same state directory; do not delete or edit the lock file to bypass access checks.
 - **Collection cannot authenticate:** sign in to the cockpit's Azure CLI profile and confirm Dataverse access in the selected tenant.
+- **Discovery reports `Invalid UUID` at `sites[n].id`:** older builds incorrectly required website record IDs to follow UUID version/variant rules. Dataverse GUIDs need not follow those rules. Update to a build with GUID validation, rebuild and restart PortalScope, then refresh the page. Manual Website ID entry requires the same fix; do not alter the actual record ID.
 - **Automatic source download unavailable:** acquire the correct site/application source independently and select its local directory.
 - **View configuration blocks:** supply observed version evidence and confirm an active public `Power Pages Web API Columns` view on site version 9.8.8.x or later.
 - **Live update unavailable:** direct updates are deliberately disabled. Follow the approved external process; do not bypass the guard.

@@ -102,7 +102,7 @@ export const targetInputSchema = z.object({
     return host.includes(".") && !/^[\d.]+$/.test(host) && !host.includes(":") &&
       !/\.(localhost|local|internal)$/.test(host);
   }, "Use a public Power Pages HTTPS hostname."),
-  siteId: z.string().uuid(),
+  siteId: z.guid(),
   dataModel: z.enum(["auto", "standard", "enhanced"]).default("auto"),
   sourceMode: z.enum(["download", "local"]).default("download"),
   sourcePath: z.string().trim().max(1024).optional(),
@@ -123,7 +123,7 @@ export type TargetInput = z.infer<typeof targetInputSchema>;
 export type Target = TargetInput & { id: string; createdAt: string };
 export const sitesSchema = z.object({
   sites: z.array(z.object({
-    id: z.string().uuid(), name: z.string(), dataModel: z.enum(["standard", "enhanced"]), siteUrl: z.string().url().optional(),
+    id: z.guid(), name: z.string(), dataModel: z.enum(["standard", "enhanced"]), siteUrl: z.string().url().optional(),
   })),
 });
 export type Phase = "collect" | "scan" | "plan" | "approve" | "apply" | "verify";
