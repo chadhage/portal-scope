@@ -42,6 +42,21 @@ test("planning rejects missing, duplicate and unsupported no-caller wildcard set
   assert.equal(result.changes.length, 0);
 });
 
+test("planning preserves each distinct inventory error in the blocking findings", () => {
+  const inv = inventory();
+  inv.errors = [
+    "Missing display name 'adx_name' for adx_entitypermission(permission-one); inventory is incomplete.",
+    "Missing display name 'adx_name' for adx_entitypermission(permission-two); inventory is incomplete.",
+  ];
+
+  const result = makePlan(target, inv, scan(), []);
+
+  assert.deepEqual(
+    result.exceptions.filter(row => row.code === "INVENTORY_INCOMPLETE").map(row => row.message),
+    inv.errors,
+  );
+});
+
 test("source exclusions cannot hide explicit APIs or incomplete source coverage", () => {
   const candidate = call();
   candidate.apiEvidence = "ambiguous";

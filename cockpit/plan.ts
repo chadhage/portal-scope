@@ -122,7 +122,8 @@ export function makePlan(target: Target, inv: Inventory, originalScan: Scan, res
   }
   const proposedGates = audit(candidate, scan);
   for (const gate of proposedGates) for (const failure of gate.failures) {
-    if (!exceptions.some(row => row.code === failure.code && row.callId === failure.callSite && row.table === failure.table)) {
+    if (!exceptions.some(row => row.code === failure.code && row.callId === failure.callSite &&
+        row.table === failure.table && row.message === failure.message)) {
       exceptions.push({
         id: `${gate.id}:${exceptions.length}`, code: failure.code, message: failure.message,
         ...(failure.callSite ? { callId: failure.callSite } : {}), ...(failure.table ? { table: failure.table } : {}),
