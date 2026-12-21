@@ -13,7 +13,7 @@ export const administrativeInventoryInputSchema = z.object({
   capturedAt: z.string().datetime(),
   evidenceReference: z.string().trim().min(1).max(2048),
   sites: z.array(z.object({
-    id: z.string().uuid(),
+    id: targetInputSchema.shape.siteId,
     name: z.string().trim().min(1).max(256),
     dataModel: z.enum(["standard", "enhanced"]),
     siteUrl: targetInputSchema.shape.siteUrl.optional(),

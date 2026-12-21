@@ -18,6 +18,14 @@ function text(row: Record<string, unknown>, key: string): string {
   }
   return result.data;
 }
+function displayName(row: Record<string, unknown>, key: string, record: string, errors: string[]): string {
+  const value = row[key];
+  if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
+    errors.push(`Missing display name '${key}' for ${record}; inventory is incomplete.`);
+    return `[Unnamed ${record}]`;
+  }
+  return text(row, key);
+}
 function json(value: unknown): Json {
   if (value === null || typeof value === "string" || typeof value === "boolean" ||
       (typeof value === "number" && Number.isFinite(value))) return value;
@@ -88,7 +96,10 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
   };
   const rows = await reader.list(`${model.settingsSet}?$select=${model.settingsId},${model.nameAttribute},${model.valueAttribute}` +
     `&$filter=_${prefix}_websiteid_value eq ${target.siteId}`);
-  if (rows.some(row => typeof row[model.nameAttribute] !== "string")) {
+  if (rows.some(row => {
+    const name = row[model.nameAttribute];
+    return typeof name !== "string" || !name.trim();
+  })) {
     throw new Error("Site-setting name is missing or not text; wildcard discovery cannot be completed.");
   }
   const settings = rows.filter(row => isWebApiSetting(String(row[model.nameAttribute]))).map(row => {
@@ -114,7 +125,8 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
     definitions.set(name, apiTableSchema.parse(row));
   }
   for (const [name, definition] of definitions) {
-    const metadata = await reader.list(`EntityDefinitions(LogicalName='${name}')/Attributes?$select=LogicalName,AttributeType`);
+    const metadata = (await reader.list(`EntityDefinitions(LogicalName='${name}')/Attributes?$select=LogicalName,AttributeType`))
+      .map(row => ({ logicalName: text(row, "LogicalName"), attributeType: text(row, "AttributeType") }));
     const manyToOne = await reader.list(`EntityDefinitions(LogicalName='${name}')/ManyToOneRelationships` +
       "?$select=ReferencedEntity,ReferencingAttribute,ReferencingEntityNavigationPropertyName");
     const oneToMany = await reader.list(`EntityDefinitions(LogicalName='${name}')/OneToManyRelationships` +
@@ -122,9 +134,9 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
     const table: Table = {
       logicalName: name, entitySetName: definition.EntitySetName, primaryId: definition.PrimaryIdAttribute,
       ...(definition.IsActivity && definition.IsCustomEntity ? { customActivity: true } : {}),
-      attributes: metadata.map(row => text(row, "LogicalName")),
-      lookupAttributes: metadata.filter(row => ["Lookup", "Customer", "Owner"].includes(String(row.AttributeType)))
-        .map(row => text(row, "LogicalName")),
+      attributes: metadata.map(row => row.logicalName),
+      lookupAttributes: metadata.filter(row => ["Lookup", "Customer", "Owner"].includes(row.attributeType))
+        .map(row => row.logicalName),
       navigation: {},
     };
     for (const row of manyToOne) {
@@ -155,9 +167,12 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
   const permissionDefinition = await entity(`${prefix}_entitypermission`);
   if (!roleDefinition || !permissionDefinition) throw new Error("Web-role or table-permission metadata is unavailable; live changes are blocked.");
   const roleRows = await reader.list(`${roleDefinition.EntitySetName}?$filter=_${prefix}_websiteid_value eq ${target.siteId}`);
-  inv.roles = roleRows.map(row => ({
-    id: text(row, roleDefinition.PrimaryIdAttribute), name: text(row, `${prefix}_name`), attributes: attributes(row, prefix),
-  }));
+  inv.roles = roleRows.map(row => {
+    const id = text(row, roleDefinition.PrimaryIdAttribute);
+    return {
+      id, name: displayName(row, `${prefix}_name`, `${prefix}_webrole(${id})`, inv.errors), attributes: attributes(row, prefix),
+    };
+  });
   const relationships = await reader.list(`EntityDefinitions(LogicalName='${prefix}_entitypermission')/ManyToManyRelationships` +
     "?$select=Entity1LogicalName,Entity2LogicalName,Entity1NavigationPropertyName,Entity2NavigationPropertyName");
   const roleRelationship = relationships.find(row =>
@@ -167,13 +182,20 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
     text(roleRelationship, "Entity1NavigationPropertyName") : text(roleRelationship, "Entity2NavigationPropertyName");
   const permissionRows = await reader.list(`${permissionDefinition.EntitySetName}?$filter=_${prefix}_websiteid_value eq ${target.siteId}` +
     `&$expand=${navigation}($select=${roleDefinition.PrimaryIdAttribute})`);
-  inv.permissions = permissionRows.map(row => {
-    const roles = z.array(z.record(z.string(), z.unknown())).parse(row[navigation]);
-    return {
-      id: text(row, permissionDefinition.PrimaryIdAttribute), name: text(row, `${prefix}_name`),
-      table: text(row, `${prefix}_entityname`), roleIds: roles.map(role => text(role, roleDefinition.PrimaryIdAttribute)),
+  for (const row of permissionRows) {
+    const id = text(row, permissionDefinition.PrimaryIdAttribute);
+    const membershipLink = `${navigation}@odata.nextLink`;
+    // A single-level $expand link identifies the full collection, not the next page.
+    const memberships = row[membershipLink] === undefined ? row[navigation] : await reader.list(text(row, membershipLink));
+    const roles = z.array(z.record(z.string(), z.unknown())).safeParse(memberships);
+    if (!roles.success) {
+      throw new Error(`Dataverse field '${navigation}' failed validation: ${roles.error.message}`);
+    }
+    inv.permissions.push({
+      id, name: displayName(row, `${prefix}_name`, `${prefix}_entitypermission(${id})`, inv.errors),
+      table: text(row, `${prefix}_entityname`), roleIds: roles.data.map(role => text(role, roleDefinition.PrimaryIdAttribute)),
       attributes: attributes(row, prefix),
-    };
-  });
+    });
+  }
   return { inventory: inv, model };
 }

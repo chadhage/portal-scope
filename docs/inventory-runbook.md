@@ -76,6 +76,16 @@ Coordinator's persisted administrative register maps `capturedAt` to `provenance
 
 Malformed and duplicate Web API settings are retained and diagnosed. Wildcard output retains original setting names/values and exposes `enabled` (`enabled`, `disabled`, `unknown`) and `nameStatus` (`valid`, `malformed`). Do not interpret disabled or malformed settings as remediated wildcard absence.
 
+## Dataverse intake and collection boundaries
+
+Website IDs in discovery, target registration and administrative inventory intake use Dataverse GUID syntax, without UUID version/variant restrictions. Internally generated mission and record IDs retain UUID validation.
+
+Collection rejects missing, blank or non-text site-setting names rather than silently discarding rows that might contain wildcard evidence. Attribute metadata requires both `LogicalName` and `AttributeType`; missing or malformed types cannot be treated as evidence that a column is not a lookup. Missing required text and related-role fields are reported by field name without including the record contents.
+
+Missing, null or blank web-role and table-permission display names do not discard the records or abort all collection. The collector retains their IDs and memberships, uses an explicit `[Unnamed <record>]` diagnostic label, and adds a record-specific incomplete-inventory error that blocks the plan. Non-text names, missing IDs and missing permission table names still fail validation. No tenant records are changed. Microsoft's [web-role schema](https://learn.microsoft.com/common-data-model/schema/core/applicationcommon/foundationcommon/crmcommon/solutions/portals/webrole#name) documents the name as nullable.
+
+For table-permission role membership, a single-level `$expand` collection link identifies the full related collection, not its next page. The collector reads that collection through the paginated Dataverse reader, replacing rather than appending the expanded rows. Denied, malformed or looping pages fail collection instead of returning partial membership. See [Microsoft's collection expansion and paging semantics](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/join-tables#expand-collection-valued-navigation-properties).
+
 ## Column controls and drift
 
 `collect()` explicitly records v1 `columnSecurity` as `UNKNOWN`, `authorizationModel: "unknown"` until a documented supported mapping is established. It does not issue speculative column/profile queries. Missing legacy snapshots remain unknown.

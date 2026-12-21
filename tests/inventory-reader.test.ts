@@ -4,6 +4,7 @@ import { ReadOnlyDataverseClient } from "../inventory/client.ts";
 import { inspectWebApiSettings } from "../inventory/settings.ts";
 import { collect, credentialFor, discoverSites } from "../cockpit/collect.ts";
 import { assessEnvironment } from "../cockpit/environment.ts";
+import { makePlan } from "../cockpit/plan.ts";
 import type { Target } from "../cockpit/types.ts";
 
 const orgUrl = "https://org.example.invalid";
@@ -224,9 +225,11 @@ test("actual collector preserves disabled malformed wildcard evidence and explic
 
 test("actual collection rejects denied setting pagination and unnamed settings rather than claiming wildcard absence", async () => {
   await assert.rejects(collect(target, credential, collectionTransport([], true)), /403/);
-  await assert.rejects(collect(target, credential, collectionTransport([
-    { adx_sitesettingid: "unnamed", adx_name: null, adx_value: "*" },
-  ])), /name is missing or not text/);
+  for (const name of [undefined, null, "", "   "]) {
+    await assert.rejects(collect(target, credential, collectionTransport([
+      { adx_sitesettingid: "unnamed", adx_name: name, adx_value: "*" },
+    ])), /name is missing or not text/);
+  }
 });
 
 type MockOptions = {
@@ -366,8 +369,8 @@ test("collector fails closed on missing security metadata, relationships and mal
     settings: [{ adx_sitesettingid: "bad", adx_name: "Webapi/account/fields", adx_value: 17 }],
   })), /Site-setting value is not text/);
   await assert.rejects(collect(target, credential, completeCollectionTransport({
-    roles: [{ adx_webroleid: "r", adx_name: "" }],
-  })), /Too small/);
+    roles: [{ adx_webroleid: "r", adx_name: 42 }],
+  })), /Dataverse field 'adx_name' failed validation/);
   await assert.rejects(collect(target, credential, completeCollectionTransport({
     permissions: [{ adx_entitypermissionid: "p", adx_name: "P", adx_entityname: "account" }],
   })), /expected array/);
@@ -378,7 +381,7 @@ test("collector identifies missing required fields without including record cont
     ["adx_sitesettingid", { settings: [{ adx_name: "Webapi/account/fields", adx_value: "*" }] }],
     ["LogicalName", { settings: [{ adx_sitesettingid: "s", adx_name: "Webapi/account/fields", adx_value: "*" }],
       override: (url: URL) => url.pathname.endsWith("/Attributes") ? Response.json({ value: [{}] }) : undefined }],
-    ["adx_name", { roles: [{ adx_webroleid: "r", privateNote: "private-record-content" }] }],
+    ["adx_webroleid", { roles: [{ adx_name: "Readers", privateNote: "private-record-content" }] }],
     ["adx_entityname", { permissions: [{ adx_entitypermissionid: "p", adx_name: "P", roles: [] }] }],
   ] satisfies [string, MockOptions][]) {
     await assert.rejects(collect(target, credential, completeCollectionTransport(options)), error => {
@@ -388,6 +391,104 @@ test("collector identifies missing required fields without including record cont
       return true;
     });
   }
+});
+
+test("collector retains unnamed role and permission records as explicit incomplete evidence", async () => {
+  for (const prefix of ["adx", "mspp"] as const) {
+    for (const name of [undefined, null, "", "   "]) {
+      const { inventory } = await collect({
+        ...target, dataModel: prefix === "adx" ? "standard" : "enhanced",
+      }, credential, completeCollectionTransport({
+        prefix,
+        roles: [{ [`${prefix}_webroleid`]: "role-1", [`${prefix}_name`]: name }],
+        permissions: [{
+          [`${prefix}_entitypermissionid`]: "permission-1", [`${prefix}_name`]: name,
+          [`${prefix}_entityname`]: "account", roles: [{ [`${prefix}_webroleid`]: "role-1" }],
+        }],
+      }));
+      assert.equal(inventory.roles[0]?.id, "role-1");
+      assert.equal(inventory.roles[0]?.name, `[Unnamed ${prefix}_webrole(role-1)]`);
+      assert.equal(inventory.permissions[0]?.name, `[Unnamed ${prefix}_entitypermission(permission-1)]`);
+      assert.equal(inventory.permissions[0]?.table, "account");
+      assert.deepEqual(inventory.permissions[0]?.roleIds, ["role-1"]);
+      assert.deepEqual(inventory.errors, [
+        `Missing display name '${prefix}_name' for ${prefix}_webrole(role-1); inventory is incomplete.`,
+        `Missing display name '${prefix}_name' for ${prefix}_entitypermission(permission-1); inventory is incomplete.`,
+      ]);
+      const plan = makePlan(target, inventory, {
+        sourceRoot: "SYNTHETIC", sourceHash: "a".repeat(64), files: [], calls: [], errors: [],
+      }, []);
+      assert.ok(plan.exceptions.some(exception =>
+        exception.code === "INVENTORY_INCOMPLETE" && exception.message.includes(`${prefix}_webrole(role-1)`)));
+    }
+  }
+});
+
+test("collector does not silently classify attributes with missing or malformed types as non-lookups", async () => {
+  for (const attributeType of [undefined, null, "", 42]) {
+    await assert.rejects(collect(target, credential, completeCollectionTransport({
+      settings: [{ adx_sitesettingid: "s", adx_name: "Webapi/account/fields", adx_value: "*" }],
+      override: url => url.pathname.endsWith("/Attributes") ? Response.json({ value: [
+        { LogicalName: "ownerid", AttributeType: attributeType },
+      ] }) : undefined,
+    })), /Dataverse field 'AttributeType' failed validation/);
+  }
+});
+
+test("collector reads the complete related-role collection without duplicating expanded rows", async () => {
+  for (const prefix of ["adx", "mspp"] as const) {
+    const membershipPath = `/api/data/v9.2/${prefix}_entitypermissions(permission-1)/roles`;
+    const requests: string[] = [];
+    const { inventory } = await collect({
+      ...target, dataModel: prefix === "adx" ? "standard" : "enhanced",
+    }, credential, completeCollectionTransport({
+      prefix,
+      permissions: [{
+        [`${prefix}_entitypermissionid`]: "permission-1", [`${prefix}_name`]: "Read account",
+        [`${prefix}_entityname`]: "account", roles: [{ [`${prefix}_webroleid`]: "role-1" }],
+        "roles@odata.nextLink": `${orgUrl}${membershipPath}?$select=${prefix}_webroleid`,
+      }],
+      override: url => {
+        if (url.pathname !== membershipPath) return undefined;
+        requests.push(url.href);
+        return Response.json(url.searchParams.has("$skiptoken") ?
+          { value: [{ [`${prefix}_webroleid`]: "role-2" }] } :
+          { value: [{ [`${prefix}_webroleid`]: "role-1" }],
+            "@odata.nextLink": `${orgUrl}${membershipPath}?$select=${prefix}_webroleid&$skiptoken=two` });
+      },
+    }));
+    assert.deepEqual(inventory.permissions[0]?.roleIds, ["role-1", "role-2"]);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test("collector does not accept partial or malformed related-role collections", async () => {
+  const membershipPath = "/api/data/v9.2/adx_entitypermissions(permission-1)/roles";
+  const permission = {
+    adx_entitypermissionid: "permission-1", adx_name: "Read account", adx_entityname: "account",
+    roles: [{ adx_webroleid: "role-1" }],
+  };
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    permissions: [{ ...permission, "roles@odata.nextLink": `${orgUrl}${membershipPath}` }],
+    override: url => url.pathname === membershipPath ?
+      (url.searchParams.has("$skiptoken") ? new Response(null, { status: 403 }) :
+        Response.json({ value: [], "@odata.nextLink": `${orgUrl}${membershipPath}?$skiptoken=denied` })) : undefined,
+  })), /403/);
+  for (const nextLink of [null, 42, "", "https://other.example.invalid/api/data/v9.2/roles"]) {
+    await assert.rejects(collect(target, credential, completeCollectionTransport({
+      permissions: [{ ...permission, "roles@odata.nextLink": nextLink }],
+    })), /roles@odata.nextLink|origin/);
+  }
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    permissions: [{ ...permission, "roles@odata.nextLink": `${orgUrl}${membershipPath}` }],
+    override: url => url.pathname === membershipPath ? Response.json({ value: [{}] }) : undefined,
+  })), /Dataverse field 'adx_webroleid' failed validation/);
+});
+
+test("collector identifies a missing expanded-role field instead of an anonymous array error", async () => {
+  await assert.rejects(collect(target, credential, completeCollectionTransport({
+    permissions: [{ adx_entitypermissionid: "permission-1", adx_name: "Read account", adx_entityname: "account" }],
+  })), /Dataverse field 'roles' failed validation/);
 });
 
 test("discovery handles missing model metadata and untrusted domains", async () => {
