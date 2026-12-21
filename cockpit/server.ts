@@ -349,12 +349,18 @@ export async function startCockpit(options: ServerOptions) {
         throw new OperationError("API operation not found.", 404);
       }
       if (request.method !== "GET") throw new OperationError("Method not allowed.", 405);
-      const filename = resolve(uiRoot, path === "/" ? "index.html" : `.${decodeURIComponent(path)}`);
+      let decodedPath: string;
+      try { decodedPath = decodeURIComponent(path); }
+      catch { throw new OperationError("Invalid asset path encoding.", 400); }
+      const filename = resolve(uiRoot, decodedPath === "/" ? "index.html" : `.${decodedPath}`);
       if (!filename.startsWith(uiRoot + sep)) throw new OperationError("Invalid asset path.", 403);
       let info;
       try { info = await stat(filename); }
       catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "ENOENT") throw new OperationError("Build the cockpit first with npm run build.", 404);
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          throw new OperationError(filename === resolve(uiRoot, "index.html") ?
+            "Build the cockpit first with npm run build." : "Asset not found.", 404);
+        }
         throw error;
       }
       if (!info.isFile()) throw new OperationError("Asset not found.", 404);

@@ -189,7 +189,9 @@ test("static assets are scoped, typed and served with an inline-script CSP", asy
   await mkdir(join(ui, "folder"), { recursive: true });
   const script = "console.log('fixture');";
   await writeFile(join(ui, "index.html"), `<script>${script}</script>`);
-  for (const [file, content] of [["app.js", "let x=1;"], ["style.css", "body{}"], ["image.svg", "<svg/>"], ["data.bin", "data"]]) {
+  for (const [file, content] of [
+    ["app.js", "let x=1;"], ["style.css", "body{}"], ["image.svg", "<svg/>"], ["favicon.svg", "<svg/>"], ["data.bin", "data"],
+  ]) {
     await writeFile(join(ui, file!), content!);
   }
   const cockpit = await startCockpit({ root: directory, port: 0, dataDirectory: join(directory, "data"), toolCapabilities: [] });
@@ -207,7 +209,10 @@ test("static assets are scoped, typed and served with an inline-script CSP", asy
   const plain = await fetch(`${cockpit.origin}/plain.html`);
   assert.equal(plain.status, 200);
   assert.doesNotMatch(plain.headers.get("content-security-policy")!, /sha256-/);
-  for (const [path, type] of [["app.js", "text/javascript"], ["style.css", "text/css"], ["image.svg", "image/svg+xml"], ["data.bin", "application/octet-stream"]]) {
+  for (const [path, type] of [
+    ["app.js", "text/javascript"], ["style.css", "text/css"], ["image.svg", "image/svg+xml"],
+    ["favicon.svg", "image/svg+xml"], ["data.bin", "application/octet-stream"],
+  ]) {
     const asset = await fetch(`${cockpit.origin}/${path}`);
     assert.equal(asset.status, 200);
     assert.ok(asset.headers.get("content-type")?.startsWith(type!));
@@ -215,7 +220,12 @@ test("static assets are scoped, typed and served with an inline-script CSP", asy
     assert.ok((await asset.text()).length);
   }
   assert.equal((await fetch(cockpit.origin + "/folder")).status, 404);
-  assert.equal((await fetch(cockpit.origin + "/missing.js")).status, 404);
+  const missing = await fetch(cockpit.origin + "/missing.js");
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: "Asset not found." });
+  const malformed = await fetch(cockpit.origin + "/bad%ZZ");
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { error: "Invalid asset path encoding." });
   assert.equal((await fetch(cockpit.origin + "/..%2foutside")).status, 403);
 });
 
