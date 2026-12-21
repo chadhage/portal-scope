@@ -373,6 +373,23 @@ test("collector fails closed on missing security metadata, relationships and mal
   })), /expected array/);
 });
 
+test("collector identifies missing required fields without including record contents", async () => {
+  for (const [field, options] of [
+    ["adx_sitesettingid", { settings: [{ adx_name: "Webapi/account/fields", adx_value: "*" }] }],
+    ["LogicalName", { settings: [{ adx_sitesettingid: "s", adx_name: "Webapi/account/fields", adx_value: "*" }],
+      override: (url: URL) => url.pathname.endsWith("/Attributes") ? Response.json({ value: [{}] }) : undefined }],
+    ["adx_name", { roles: [{ adx_webroleid: "r", privateNote: "private-record-content" }] }],
+    ["adx_entityname", { permissions: [{ adx_entitypermissionid: "p", adx_name: "P", roles: [] }] }],
+  ] satisfies [string, MockOptions][]) {
+    await assert.rejects(collect(target, credential, completeCollectionTransport(options)), error => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes(`Dataverse field '${field}' failed validation`));
+      assert.doesNotMatch(error.message, /private-record-content/);
+      return true;
+    });
+  }
+});
+
 test("discovery handles missing model metadata and untrusted domains", async () => {
   const result = await discoverSites(connection, credential, transport(url => {
     const path = decodeURIComponent(url.pathname);

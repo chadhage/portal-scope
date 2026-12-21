@@ -11,7 +11,13 @@ import { columnSecurityCollectionOutcome } from "./security.ts";
 const entitySchema = z.object({ LogicalName: z.string(), EntitySetName: z.string(), PrimaryIdAttribute: z.string() });
 const apiTableSchema = entitySchema.extend({ IsActivity: z.boolean(), IsCustomEntity: z.boolean() });
 const logicalName = /^[a-z][a-z0-9_]*$/;
-const text = (row: Record<string, unknown>, key: string): string => z.string().min(1).parse(row[key]);
+function text(row: Record<string, unknown>, key: string): string {
+  const result = z.string().min(1).safeParse(row[key]);
+  if (!result.success) {
+    throw new Error(`Dataverse field '${key}' failed validation: ${result.error.message}`);
+  }
+  return result.data;
+}
 function json(value: unknown): Json {
   if (value === null || typeof value === "string" || typeof value === "boolean" ||
       (typeof value === "number" && Number.isFinite(value))) return value;
