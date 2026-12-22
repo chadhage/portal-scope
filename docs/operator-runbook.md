@@ -22,7 +22,7 @@ Exact tenant security-role names, table privileges, field access, service-princi
 
 1. Follow [Windows quick start](../README.md#windows-quick-start) or [manual setup](../README.md#manual-setup). Keep the checkout and private state under your control; do not expose loopback through a tunnel or reverse proxy.
 2. Record the exact source snapshot/commit, lockfile, build identifier and validation command results. The UI build ID identifies built inputs, not an independently verified backend or deployed site.
-3. Launch the local cockpit, run **Try synthetic mission**, inspect the plan, approve the **simulation**, and download synthetic evidence. Keep this labeled synthetic. It cannot satisfy a tenant, role or business-user pilot gate.
+3. Launch the local cockpit, run **Try synthetic mission**, inspect the plan, approve the **simulation**, and download synthetic evidence. Keep this labeled synthetic. It cannot satisfy a tenant, role or business-user pilot gate. Operators who want a question-by-question path can use **Guided mode** (see the [README](../README.md#guided-mode-and-advanced-mode)); it only pre-selects answers from collected evidence and does not replace the independent scope, source and approval steps below.
 4. Confirm the capability report; missing tools, browser installation or credentials must not cause synthetic fallback in a live workflow.
 
 ## 2. Establish independent scope before analysis

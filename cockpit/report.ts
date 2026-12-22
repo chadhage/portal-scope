@@ -1,6 +1,7 @@
 import { evidenceFor } from "./engine.ts";
 import type { ServerResponse } from "node:http";
 import type { Mission } from "./types.ts";
+import { webApiFieldSettings, wildcardFieldSettings } from "../core/types.ts";
 import type { Gate } from "../core/types.ts";
 
 const escape = (value: unknown) => String(value ?? "Not recorded")
@@ -11,10 +12,109 @@ const list = (items: string[], empty: string) => items.length
 const rows = (items: [string, unknown][]) => `<dl>${items.map(([name, value]) =>
   `<div><dt>${escape(name)}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>`;
 
+interface Decision {
+  id: string;
+  title: string;
+  evidence: string;
+  impact: string;
+  doNothing: string;
+  recommended: string;
+  source: string;
+}
+
 export function reportFor(input: Mission): string {
   const evidence = evidenceFor(input);
   const mission = evidence.mission;
   const { target, plan, scan, inventory, verification } = mission;
+  const findings = [
+    ...(plan?.currentGates.flatMap(gate => gate.failures) ?? []),
+    ...(plan?.exceptions.map(item => ({ ...item, callSite: item.callId })) ?? []),
+  ];
+  const withCode = (code: string) => findings.filter(item => item.code === code);
+  const tableNames = (code: string) => [...new Set(withCode(code).map(item => item.table).filter((table): table is string => !!table))];
+  const fields = webApiFieldSettings(inventory?.settings ?? []);
+  const wildcardFields = wildcardFieldSettings(fields);
+  const missingNames = inventory?.errors.filter(error => error.startsWith("Missing display name ")) ?? [];
+  const malformedSettings = inventory?.errors.filter(error => error.startsWith("Malformed Web API setting name:")) ?? [];
+  const decisions: Decision[] = [];
+  if (wildcardFields.length) decisions.push({
+    id: "PT-00", title: "Wildcard in recorded fields settings",
+    evidence: `${wildcardFields.length} collected fields setting(s) contain an asterisk: ${wildcardFields.map(setting => setting.name).join(", ")}.`,
+    impact: "Microsoft documents failed Web API requests for tables configured with the wildcard, subject to applicable exemptions. This snapshot does not establish current requests, enforcement, or production state.",
+    doNothing: "Affected requests can fail under the documented enforcement; confirm the actual configuration and any applicable exemption.",
+    recommended: "Identify the columns used by each caller, review a narrowly scoped explicit configuration, and test before deploying through an authorized process.",
+    source: "https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-pages/migrate-web-api-wildcard",
+  });
+  if (!scan || !scan.files.length || !scan.calls.length || withCode("NO_CALLER_EVIDENCE").length) decisions.push({
+    id: "PT-01", title: "Source and caller evidence",
+    evidence: `${scan ? `${scan.files.length} source file(s) and ${scan.calls.length} API call site(s) recorded` : "Source scan not recorded"}.` +
+      (tableNames("NO_CALLER_EVIDENCE").length ? ` No caller evidence for: ${tableNames("NO_CALLER_EVIDENCE").join(", ")}.` : ""),
+    impact: "No workload failure is established by missing source. A request can fail if a needed column is excluded from its effective configuration.",
+    doNothing: "Caller requirements remain unknown; this report cannot predict the impact of a settings change.",
+    recommended: "Obtain the appropriate source, link it independently to the deployed release, scan it, and review missing or unsupported callers before proposing changes.",
+    source: "https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-pages/migrate-web-api-wildcard#2-determine-which-columns-the-site-requires",
+  });
+  if ((mission.exportEvidence?.missingDimensions ?? []).some(key => ["columnSecurity", "runtime", "signOff"].includes(key))) decisions.push({
+    id: "PT-02", title: "Access and runtime evidence",
+    evidence: `Missing verification dimensions: ${(mission.exportEvidence?.missingDimensions ?? []).join(", ")}.`,
+    impact: "Effective access and feature behavior are not established by this report. Missing evidence does not prove a security exposure or a broken feature.",
+    doNothing: "Existing access or behavior problems, if any, remain undetected by these recorded checks.",
+    recommended: "Independently review applicable roles and column controls, and test allowed and denied access and critical journeys with authorized identities.",
+    source: "https://learn.microsoft.com/en-us/power-pages/security/column-permissions",
+  });
+  const invalidColumns = [...new Set(withCode("INVALID_COLUMN").map(item => `${item.table ?? "Unknown table"}: ${item.message}`))];
+  if (invalidColumns.length) decisions.push({
+    id: "PT-03", title: "Column names require review",
+    evidence: `${invalidColumns.length} distinct recorded finding(s): ${invalidColumns.join("; ")}.`,
+    impact: "A flag alone does not establish a failed request. A request can fail if a required column is not available in its effective configuration.",
+    doNothing: "The meaning of the flagged names and any effect on callers remain unresolved.",
+    recommended: "Compare each name with Dataverse metadata, the setting and actual callers; distinguish logical names from lookup response properties before changing configuration.",
+    source: "https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview#site-settings-for-the-web-api",
+  });
+  if (withCode("CUSTOM_ACTIVITY_REVIEW").length) decisions.push({
+    id: "PT-04", title: "Custom activity selection",
+    evidence: `Custom activity review recorded${tableNames("CUSTOM_ACTIVITY_REVIEW").length ? ` for: ${tableNames("CUSTOM_ACTIVITY_REVIEW").join(", ")}` : ""}.`,
+    impact: "Microsoft documents a Web API error when only inherited activity columns are selected. This report does not establish that this condition exists.",
+    doNothing: "The selection and any impact on requests remain unverified.",
+    recommended: "Review directly defined columns in the effective configuration and requests, and test the relevant journeys.",
+    source: "https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview#limitations",
+  });
+  if (missingNames.length) decisions.push({
+    id: "PT-05", title: "Missing permission or role display names",
+    evidence: `${missingNames.length} recorded missing-display-name warning(s); individual records are listed in collection warnings below.`,
+    impact: "The inventory is incomplete. Missing names alone do not prove that permissions are broken or that users can access data incorrectly.",
+    doNothing: "The cause and completeness of the inventory remain unknown.",
+    recommended: "Inspect representative records and collection behavior with an administrator, address the cause, and recollect. Do not edit permissions merely to silence warnings.",
+    source: "https://learn.microsoft.com/en-us/power-pages/security/table-permissions",
+  });
+  if (malformedSettings.length) decisions.push({
+    id: "PT-06", title: "Unrecognized Web API setting",
+    evidence: `${malformedSettings.length} setting name(s) flagged: ${malformedSettings.join("; ")}.`,
+    impact: "The recorded parser flagged these names. That alone does not prove the settings are invalid or that the workload is failing.",
+    doNothing: "The meaning of the setting and whether the collector handles it correctly remain unresolved.",
+    recommended: "Verify each setting's intended platform use and the collector's support; address the proven issue and recollect.",
+    source: "https://learn.microsoft.com/en-us/power-pages/configure/web-api-overview#site-settings-for-the-web-api",
+  });
+  const summarizedCodes = new Set(["WILDCARD", "NO_CALLER_EVIDENCE", "EMPTY_SCAN", "INVALID_COLUMN", "CUSTOM_ACTIVITY_REVIEW"]);
+  const otherCodes = [...new Set(findings.filter(item => !summarizedCodes.has(item.code) &&
+    !(item.code === "INVENTORY_INCOMPLETE" && (missingNames.includes(item.message) || malformedSettings.includes(item.message))))
+    .map(item => item.code))];
+  const otherErrors = inventory?.errors.filter(error => !missingNames.includes(error) && !malformedSettings.includes(error)) ?? [];
+  if (otherCodes.length || otherErrors.length || scan?.errors.length || mission.error) decisions.push({
+    id: "PT-07", title: "Other recorded issues need individual review",
+    evidence: `Additional finding categories: ${otherCodes.join(", ") || "none recorded"}; other inventory errors: ${otherErrors.length}; scan errors: ${scan?.errors.length ?? 0}; mission error: ${mission.error ? "recorded" : "not recorded"}. See the detailed sections below.`,
+    impact: "The impact depends on each issue and is not established by this summary. A collection, scan, or mission error can leave relevant workload behavior unassessed.",
+    doNothing: "The individual issues and any effects on the workload remain unresolved.",
+    recommended: "Review each detailed finding with the site owner, collect missing evidence, and test affected requests before making changes.",
+    source: "https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-pages/migrate-web-api-wildcard#troubleshoot-web-api-failures-after-migration",
+  });
+  const decisionCards = decisions.map(decision => `<article class="decision">
+    <h3>${escape(decision.id)} — ${escape(decision.title)}</h3>
+    ${rows([["Recorded evidence", decision.evidence], ["Workload impact", decision.impact],
+      ["1. Staying as-is and doing nothing", decision.doNothing],
+      ["2. Recommended action", decision.recommended]])}
+    <p><a href="${escape(decision.source)}">Microsoft documentation</a> — platform guidance, not validation of this recorded finding.</p>
+    </article>`).join("");
   const gates = (title: string, values: Gate[] | undefined) =>
     `<h3>${title}</h3>${values ? values.map(gate => `<article><strong>${escape(gate.id)}: ${gate.passed ? "PASS" : "FAIL"}</strong>${
       list(gate.failures.map(finding => `${finding.code}: ${finding.message}`), "No failures recorded for this gate.")}</article>`).join("") || "<p>No gates recorded.</p>" : "<p>Not recorded.</p>"}`;
@@ -113,6 +213,16 @@ ${rows([["Report generated (UTC)", checkedAt], ["Mission ID", mission.id], ["Rec
   ["Phase", mission.phase], ["Created", mission.createdAt], ["Last recorded update", mission.updatedAt],
   ["Evidence SHA-256", evidence.integrity.sha256]])}
 <p>The digest identifies the redacted JSON snapshot embedded below. It is not a signature, freshness check, or proof of approval. A separately downloaded JSON must have the same digest to match this report.</p></header>
+<section><h2>Decision guide</h2>
+<p class="notice">Recorded evidence is a point-in-time ${mission.mode === "synthetic" ? "synthetic simulation, not live workload evidence" : "snapshot of the selected site, not proof of current or production behavior"}.
+Collection and analysis do not themselves change the workload. Conditional impacts below are not claims that a failure or exposure occurred.</p>
+${rows([["Recorded fields settings", inventory ? `${fields.length} collected; ${wildcardFields.length} contain an asterisk` : "Inventory not recorded"],
+  ["Source files / API call sites", scan ? `${scan.files.length} / ${scan.calls.length}` : "Scan not recorded"],
+  ["Proposed changes", plan ? plan.changes.length : "Plan not recorded"]])}
+<p>These counts describe collected inputs only; missing or inaccessible scope is not a clean verdict.
+Review all exceptions, warnings, gates, verification and the detailed evidence below, including findings not summarized in this guide.
+Recommendations do not automatically clear gates or authorize changes.</p>
+${decisionCards || "<p>No decision categories are summarized for the recorded inputs. This is not a clean verdict; review the detailed evidence below.</p>"}</section>
 <section><h2>Scope and target</h2>${rows([["Target", target.name], ["Environment (operator-declared)", target.environment],
   ["Dataverse organization", target.orgUrl], ["Website", target.siteUrl], ["Website ID", target.siteId],
   ["Collected data model", inventory?.dataModel], ["Inventory collected", inventory?.collectedAt],

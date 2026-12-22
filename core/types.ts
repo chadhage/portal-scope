@@ -7,6 +7,10 @@ export type Method = "GET" | "POST" | "PATCH" | "DELETE";
 export type GateId = "G1" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7" | "G8";
 
 export interface Setting { id: string; name: string; value: string; etag?: string }
+export const webApiFieldSettings = (settings: readonly Setting[]): Setting[] =>
+  settings.filter(setting => /^webapi\/[^/]+\/fields$/i.test(setting.name));
+export const wildcardFieldSettings = (fields: readonly Setting[]): Setting[] =>
+  fields.filter(setting => setting.value.includes("*"));
 export interface View {
   id: string;
   name: string;

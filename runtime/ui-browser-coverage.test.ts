@@ -259,6 +259,107 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     assert.deepEqual(requests.find(r => r.path.endsWith("/cancel"))?.body, { confirmed: true });
     await recollect.click();
     await expect(page.getByRole("button", { name: "View manual batch" })).toBeVisible();
+
+    const guidedSwitch = page.getByRole("button", { name: "Guided mode", exact: true });
+    const advancedSwitch = page.getByRole("button", { name: "Advanced mode", exact: true });
+    const click = (name: string | RegExp) => page.getByRole("button", { name }).click();
+    const walk = async (...names: (string | RegExp)[]) => { for (const name of names) await click(name); };
+    const heading = (name: string) => page.getByRole("heading", { name, exact: true });
+    const firstQuestion = heading("Does any Webapi/<table>/fields site setting have the value *?");
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    const evidenceStrip = page.getByRole("region", { name: "Evidence in use" });
+    const reason = page.locator(".guided-reason");
+    const launches = () => requests.filter(r => r.path === "/api/missions").length;
+
+    await expect(advancedSwitch).toHaveAttribute("aria-pressed", "true");
+    await guidedSwitch.click();
+    await expect(guidedSwitch).toHaveAttribute("aria-pressed", "true");
+    await expect(advancedSwitch).toHaveAttribute("aria-pressed", "false");
+    await expect(heading("Is your site affected by the Web API wildcard change?")).toBeVisible();
+    await expect(evidenceStrip).toContainText("Fixture website");
+    await expect(evidenceStrip).toContainText("prod");
+    await expect(reason).toContainText("fixture_order");
+    await expect(page.locator(".choice.suggested")).toContainText("Yes, at least one setting is *");
+    await expect(back).toBeDisabled();
+    await walk("Yes, at least one setting is *", "Yes, requests fail now");
+    await expect(heading("Failing now")).toBeFocused();
+    await expect(heading("1. Staying as-is and doing nothing")).toBeVisible();
+    await expect(heading("2. Recommended action")).toBeVisible();
+    await expect(page.locator(".guided")).not.toContainText(/RPN|FMEA|3\. Alternative/);
+    await walk("Back", "Back");
+    await expect(firstQuestion).toBeFocused();
+    await expect(back).toBeDisabled();
+
+    await walk("Yes, at least one setting is *", "No failure that I know of, and no extension", "Plan the migration", "Yes, I have all of it");
+    await expect(heading("Analyze the callers")).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Your answers so far" })).toContainText("Yes, I have all of it");
+    await click("Open call sites in Advanced mode");
+    await expect(advancedSwitch).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByLabel("Filter call sites")).toBeVisible();
+    await guidedSwitch.click();
+    await expect(heading("Analyze the callers")).toBeVisible();
+    await walk("Continue", "An explicit list in the site setting");
+    await expect(heading("Explicit list")).toBeVisible();
+    await click("Review the proposed settings in Advanced mode");
+    await expect(page.locator(".breadcrumb")).toContainText("Advanced mode");
+    await guidedSwitch.click();
+    await click("Start over");
+    await expect(firstQuestion).toBeVisible();
+
+    await walk("Yes, at least one setting is *", "They work only because of an extension", "Plan the migration", "No, or only some of it");
+    await expect(heading("Observe real requests")).toBeVisible();
+    await click("Open connections and sessions in Advanced mode");
+    await expect(heading("Connections & sessions")).toBeVisible();
+    await guidedSwitch.click();
+    await walk("Continue", "Both", "Continue", "Continue", "Yes, a column is missing");
+    await expect(heading("Add only that column")).toBeVisible();
+    await walk("Repeat the test", "Continue", /^No$/);
+    await expect(heading("Deploy and validate")).toBeVisible();
+    await walk("Continue", "Yes, still failing");
+    await expect(heading("Troubleshoot")).toBeVisible();
+    await walk("Back", "Back");
+    const launchesBefore = launches();
+    await click("Collect fresh evidence");
+    await expect.poll(launches).toBe(launchesBefore + 1);
+    assert.deepEqual(requests.filter(r => r.path === "/api/missions").at(-1)?.body, { targetId: target.id });
+    await expect(firstQuestion).toBeVisible();
+
+    mission = { ...mission, inventory: inventory() };
+    await expect(reason).toContainText(/None of the \d+ recorded|contains no Webapi/);
+    await click("No, none contains *");
+    await expect(heading("Not affected by this deprecation")).toBeVisible();
+    await page.locator(".guided-card .actions").getByRole("button", { name: "Start over" }).click();
+    await expect(firstQuestion).toBeVisible();
+
+    await click("Change evidence");
+    await expect(page.getByText(/wildcard setting\(s\) flagged/)).toBeVisible();
+    await click("Start the questions");
+    await expect(page.getByText("Answering without PortalScope evidence.")).toBeVisible();
+    await expect(reason).toHaveCount(0);
+    await expect(page.locator(".choice.suggested")).toHaveCount(0);
+    await click("Add evidence");
+    await click("Use latest run");
+    await expect(evidenceStrip).toContainText("Fixture website");
+    mission = { ...mission, status: "COLLECTING" };
+    await expect(page.getByText(/Collection is still running \(COLLECTING\)/)).toBeVisible();
+    mission = { ...mission, status: "READY" };
+    await expect(page.getByText(/Collection is still running/)).toHaveCount(0);
+
+    await click("Change evidence");
+    mission = { ...mission, mode: "synthetic" };
+    await click("Try the synthetic example");
+    await expect(page.getByText("SYNTHETIC TRAINING / NOT LIVE EVIDENCE")).toBeVisible();
+    await expect(evidenceStrip).toContainText("SYNTHETIC");
+    await click("Change evidence");
+    await page.getByRole("button", { name: "Connect a website", exact: true }).click();
+    const connectDialog = page.getByRole("dialog", { name: "Connect and analyze a website" });
+    await expect(connectDialog).toBeVisible();
+    await connectDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(connectDialog).not.toBeVisible();
+    await advancedSwitch.click();
+    await page.getByRole("button", { name: "Launch guided mode" }).click();
+    await expect(guidedSwitch).toHaveAttribute("aria-pressed", "true");
+    await expect(heading("Is your site affected by the Web API wildcard change?")).toBeVisible();
     await page.getByRole("button", { name: "Lock cockpit" }).click();
     await expect(page.getByRole("heading", { name: "Unlock your local cockpit" })).toBeVisible();
     assert.equal(await page.evaluate(() => sessionStorage.getItem("power-pages-cockpit-key")), null);
@@ -268,7 +369,7 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     assert.equal(await page.evaluate(() => sessionStorage.getItem("power-pages-cockpit-key")), null);
     assert.deepEqual(errors, []);
 
-    assertUiCoverage(ui, await page.coverage.stopJSCoverage(), ["App.tsx", "main.tsx"], "local UI");
+    assertUiCoverage(ui, await page.coverage.stopJSCoverage(), ["App.tsx", "GuidedMode.tsx", "guided.ts", "main.tsx"], "local UI");
   } finally {
     await browser?.close();
     await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));

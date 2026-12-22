@@ -8,6 +8,9 @@ import {
 import type { Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
 import { columnSecuritySchema, sourceProvenanceSchema } from "../../core/qualification.ts";
+import { GuidedMode } from "./GuidedMode.tsx";
+import { initialFlow } from "./guided.ts";
+import type { GuidedFlow } from "./guided.ts";
 
 const missionSchema = baseMissionSchema.and(z.object({
   inventory: z.object({ columnSecurity: columnSecuritySchema.optional() }).optional(),
@@ -208,6 +211,8 @@ export function App() {
   const [selectedId, setSelectedId] = useState("");
   const [mission, setMission] = useState<Mission | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [guided, setGuided] = useState(false);
+  const [flow, setFlow] = useState<GuidedFlow>(initialFlow);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [stopping, setStopping] = useState("");
@@ -334,6 +339,20 @@ export function App() {
       setDark(next);
       document.documentElement.dataset.theme = next ? "dark" : "light";
     }}><Icon name={dark ? "sun" : "moon"} /></button>;
+  const modeSwitch = <div className="mode-switch" role="group" aria-label="Portal mode">
+    <button aria-pressed={guided} onClick={() => setGuided(true)}>Guided mode</button>
+    <button aria-pressed={!guided} onClick={() => setGuided(false)}>Advanced mode</button></div>;
+  const statusBanners = <>
+    {error && <div className="banner error" role="alert"><Icon name="alert" /><div><strong>Operation needs attention</strong><p>{error}</p></div>
+      <button className="icon-button ghost" aria-label="Dismiss error" onClick={() => setError("")}><Icon name="x" /></button></div>}
+    {busy && <div className="banner" role="status"><Icon name="refresh" spinning /><p>{busy}...</p></div>}
+  </>;
+  const historyBanner = !!state?.historyDiagnostics.length && <div className="banner error" role="alert"><Icon name="alert" /><div>
+    <strong>Mission history is incomplete</strong>
+    <p>{state.historyDiagnostics.length} damaged or missing record(s). Valid history remains available; registered environment assessment is blocked.
+      Inspect the original files in private cockpit storage; no damaged evidence has been changed.</p>
+    <ul>{state.historyDiagnostics.map(row => <li key={row.filename}><code>{row.filename}</code>: {row.code}</li>)}</ul>
+  </div></div>;
 
   if (!unlocked) return <div className="app-frame"><div className="login">
     <header className="topbar"><Brand />{themeToggle}</header>
@@ -359,7 +378,7 @@ export function App() {
     </section></main>
   </div><DisclaimerNotice /></div>;
 
-  return <div className="app-frame"><div className="shell"><aside className="sidebar"><Brand />
+  return <div className="app-frame"><div className={`shell${guided ? " guided-shell" : ""}`}>{!guided && <aside className="sidebar"><Brand />
     <div><p className="eyebrow nav-label">Operations</p><nav className="nav" aria-label="Operations">{nav.map(item =>
       <button key={item.id} className={tab === item.id ? "active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}><Icon name={item.icon} />{item.name}
         {item.id === "calls" && (current?.exceptions ?? 0) > 0 && <span className="count">{current?.exceptions}</span>}</button>)}</nav></div>
@@ -370,31 +389,31 @@ export function App() {
       <button className="ghost small" onClick={openTarget}><Icon name="plus" size={14} />Connect a website</button>
     </section><div className="sidebar-bottom"><div className="small"><span className="local-dot" /> Local, loopback only</div>
       <p className="small muted">Live settings changes are manual only.<br />Synthetic approval is a simulation.</p>
-    </div></aside><main><header className="topbar"><div className="breadcrumb"><span>Power Pages</span><span>/</span><strong>{nav.find(item => item.id === tab)?.name}</strong></div>
-      <div className="actions toolbar"><span className="toolbar-status"><Icon name="shield" size={16} />Live settings: manual only</span>
+    </div></aside>}<main><header className="topbar">{guided ? <Brand /> : <div className="breadcrumb"><span>Power Pages</span><span>/</span><span>Advanced mode</span><span>/</span><strong>{nav.find(item => item.id === tab)?.name}</strong></div>}
+      <div className="actions toolbar">{modeSwitch}<span className="toolbar-status"><Icon name="shield" size={16} />Live settings: manual only</span>
         {themeToggle}
         <button className="icon-button ghost" aria-label="Lock cockpit" title="Lock cockpit" onClick={() => {
-          sessionStorage.removeItem(keyName); setUnlocked(false); setState(null); setMission(null);
+          sessionStorage.removeItem(keyName); setUnlocked(false); setState(null); setMission(null); setFlow(initialFlow());
         }}><Icon name="lock" /></button></div>
-    </header><div className="workspace">
+    </header><div className="workspace">{guided ? <>{statusBanners}{historyBanner}
+      <GuidedMode targets={state?.targets ?? []} missions={state?.missions ?? []} mission={mission} selectedId={selectedId} busy={busy}
+        flow={flow} onFlow={setFlow}
+        onSelect={id => { setSelectedId(id); if (!id) setMission(null); }}
+        onCollect={target => void run("Collecting evidence", () => launch(target))}
+        onSynthetic={() => void run("Training", () => launch())}
+        onConnect={openTarget}
+        onAdvanced={next => { setGuided(false); setTab(next); }} /></> : <>
       <div className="page-heading"><div><p className="eyebrow">Column access remediation</p><h1>{tab === "history" ? "Mission history" : tab === "setup" ? "Connections & sessions" : mission ? mission.target.name : "Your operation, under control."}</h1>
         <p>{mission && !["history", "setup"].includes(tab) ? `Mission ${mission.id.slice(0, 8)} / ${mission.target.environment.toUpperCase()} / ${mission.mode === "synthetic" ? "isolated synthetic training" : "selected live website"}` :
           "Collect website-scoped evidence, review a proposed allow list, and assess the recorded verification scope."}</p></div>
         <div className="actions"><button disabled={!!busy} onClick={() => void run("Training", () => launch())}><Icon name="play" />Try synthetic mission</button>
           <button className="primary" disabled={!!busy} onClick={openTarget}><Icon name="plus" />Connect website</button></div></div>
-      {error && <div className="banner error" role="alert"><Icon name="alert" /><div><strong>Operation needs attention</strong><p>{error}</p></div>
-        <button className="icon-button ghost" aria-label="Dismiss error" onClick={() => setError("")}><Icon name="x" /></button></div>}
-      {busy && <div className="banner" role="status"><Icon name="refresh" spinning /><p>{busy}...</p></div>}
+      {statusBanners}
       {mode && !["history", "setup"].includes(tab) && <div className="banner info"><Icon name="shield" /><div><strong>SYNTHETIC TRAINING / NOT LIVE EVIDENCE</strong>
         <p>This mission uses fabricated metadata and code. Applying its plan is a simulation and never changes a Power Pages environment.</p></div></div>}
       {mission?.mode === "live" && !["history", "setup"].includes(tab) && <div className="banner warning"><Icon name="shield" /><div><strong>LIVE BATCH / MANUAL ONLY</strong>
         <p>This cockpit does not apply live settings changes. Historical statuses are scoped evidence, not authoritative sign-off.</p></div></div>}
-      {!!state?.historyDiagnostics.length && <div className="banner error" role="alert"><Icon name="alert" /><div>
-        <strong>Mission history is incomplete</strong>
-        <p>{state.historyDiagnostics.length} damaged or missing record(s). Valid history remains available; registered environment assessment is blocked.
-          Inspect the original files in private cockpit storage; no damaged evidence has been changed.</p>
-        <ul>{state.historyDiagnostics.map(row => <li key={row.filename}><code>{row.filename}</code>: {row.code}</li>)}</ul>
-      </div></div>}
+      {historyBanner}
       {mission?.error && !["history", "setup"].includes(tab) && <div className="banner error"><Icon name="alert" /><div><strong>Mission did not complete</strong><p>{mission.error}</p></div></div>}
 
       {["overview", "setup"].includes(tab) && <RegisteredTargets state={state} mission={mission} open={id => { setSelectedId(id); setTab("overview"); }} />}
@@ -447,7 +466,8 @@ export function App() {
       </> : !mission ? <>
         <section className="panel hero"><div><p className="eyebrow">One cockpit. One reviewed batch.</p><h2>From wildcard to a proposed allow list.</h2>
           <p>Collect metadata and trace API column use, then inspect the proposed delta and its source evidence. Live changes must be handled manually; approval here is synthetic only.</p>
-          <div className="actions"><button onClick={openTarget}><Icon name="link" />Connect your website</button>
+          <div className="actions"><button className="primary" onClick={() => setGuided(true)}><Icon name="arrow" />Launch guided mode</button>
+            <button onClick={openTarget}><Icon name="link" />Connect your website</button>
             <button className="ghost" onClick={() => void run("Training", () => launch())}>Explore a synthetic run<Icon name="arrow" /></button></div></div>
           <div className="hero-workflow">{phases.filter(phase => ["collect", "plan", "approve", "verify"].includes(phase.id)).map((phase, index) =>
             <div className="mini-step" key={phase.id}><span>0{index + 1}</span><div><h3>{phase.name}</h3><small>{phase.detail}</small></div></div>)}</div></section>
@@ -584,6 +604,7 @@ export function App() {
         </Panel></>}
         </div>{mission.warnings.length > 0 && <details><summary>Scope notes and limitations ({mission.warnings.length})</summary>{mission.warnings.map(warning => <p className="small muted" key={warning} style={{ marginBottom: 8 }}>{warning}</p>)}</details>}
       </>}
+    </>}
     </div></main>
 
     <Modal open={targetModal} title="Connect and analyze a website" close={() => setTargetModal(false)}>

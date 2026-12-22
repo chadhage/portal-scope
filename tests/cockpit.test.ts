@@ -196,6 +196,56 @@ test("unsupported calls block application until a review matches the source hash
   assert.doesNotMatch(reviewHtml, /Reviewed this synthetic dynamic request against its fixture/);
 });
 
+test("decision guide groups recorded gaps without asserting workload failures or hiding other findings", async t => {
+  const store = new Store(await directory(t)); await store.initialize();
+  const engine = new Engine(store);
+  const created = await engine.create(undefined, true);
+  const blocked = await engine.wait(created.id);
+  assert.ok(blocked.inventory && blocked.scan && blocked.plan);
+  const sample = structuredClone(blocked);
+  sample.scan!.files = [];
+  sample.scan!.calls = [];
+  sample.inventory!.settings.find(row => row.name === "Webapi/fixture_order/fields")!.value = "fixture_name";
+  sample.inventory!.errors = [
+    "Missing display name 'adx_name' for adx_entitypermission(first); inventory is incomplete.",
+    "Missing display name 'adx_name' for adx_entitypermission(second); inventory is incomplete.",
+    "Malformed Web API setting name: Webapi/fixture_order/other",
+  ];
+  sample.plan!.currentGates = [
+    { id: "G1", passed: false, failures: [{ code: "CUSTOM_ACTIVITY_REVIEW", table: "fixture_order", message: "Review activity" }] },
+    { id: "G2", passed: false, failures: [
+      { code: "INVALID_COLUMN", table: "fixture_order", message: "Not an attribute logical name: _fixture_owner_value" },
+      { code: "INVALID_COLUMN", table: "fixture_order", message: "Not an attribute logical name: fixture_missing" },
+    ] },
+  ];
+  sample.plan!.exceptions = [
+    { id: "caller", code: "NO_CALLER_EVIDENCE", table: "fixture_order", message: "No caller" },
+    { id: "duplicate", code: "INVALID_COLUMN", table: "fixture_order", message: "Not an attribute logical name: _fixture_owner_value" },
+    { id: "other", code: "INVALID_REQUEST_COLUMN", table: "fixture_order", message: "Review request" },
+  ];
+  const html = reportFor(sample);
+  assert.match(html, /0 source file\(s\) and 0 API call site\(s\) recorded/);
+  assert.match(html, /2 collected; 0 contain an asterisk/);
+  assert.match(html, /2 recorded missing-display-name warning\(s\)/);
+  assert.match(html, /2 distinct recorded finding\(s\)/);
+  assert.match(html, /Additional finding categories: INVALID_REQUEST_COLUMN/);
+  assert.match(html, /PT-04 — Custom activity selection/);
+  assert.match(html, /This report does not establish that this condition exists/);
+  assert.doesNotMatch(html, /\b(?:FMEA|RPN)\b/);
+  assert.match(html, /1\. Staying as-is and doing nothing/);
+  assert.match(html, /2\. Recommended action/);
+  assert.doesNotMatch(html, /3\. Alternative/);
+  assert.match(html, /not live workload evidence/);
+  assert.match(html, /learn\.microsoft\.com\/en-us\/power-pages\/configure\/web-api-overview#limitations/);
+  assert.doesNotMatch(html, /PT-00 — Wildcard in recorded fields settings/);
+
+  sample.inventory!.settings.find(row => row.name === "Webapi/fixture_order/fields")!.value = "*";
+  const wildcard = reportFor(sample);
+  assert.match(wildcard, /PT-00 — Wildcard in recorded fields settings/);
+  assert.match(wildcard, /subject to applicable exemptions/);
+  assert.doesNotMatch(wildcard, /\b(?:FMEA|RPN)\b/);
+});
+
 test("source collection extracts YAML callers with original file hashes and retains source-bound exclusions", async t => {
   const root = await directory(t);
   const yaml = `name: Synthetic\nsource: |\n  <script>\n  fetch("/_api/fixture_orders?$select=fixture_name");\n  </script>\n`;

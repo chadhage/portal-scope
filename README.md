@@ -109,6 +109,17 @@ The footer also shows a **Build** identifier. It is a fingerprint of the source 
 
 `npm start` builds the frontend and starts the server at `http://127.0.0.1:4173`. Choose **Try synthetic mission** to run the real workflow against fabricated inputs without contacting an environment. Review its before/after plan, approve the simulation, and inspect verification and downloadable evidence.
 
+### Guided mode and Advanced mode
+
+The cockpit opens in **Advanced mode**, the full layout with the command center, change plans, call sites, verification, history and connections. Choose **Guided mode** in the header, or **Launch guided mode** on the command center, for a question-by-question path through the Web API wildcard (`*`) change.
+
+Guided mode asks whether a wildcard is configured, whether requests are failing, whether you have the source for every caller, how you will manage the column allow list, and what happened when you tested and deployed. Every outcome shows two options, **1. Staying as-is and doing nothing** and **2. Recommended action**, with Microsoft Learn links and, where useful, a button that opens the matching Advanced mode tab.
+
+- Start from a connected website's latest run, collect fresh read-only evidence, connect a website, try the synthetic example, or answer from what you already know.
+- PortalScope only pre-selects an answer its collected evidence supports: whether a recorded Web API fields setting is `*`, and "No" for caller source when no source files were scanned. When source was scanned it explains what it found, but a scan cannot show that no other callers exist, so you decide. You confirm every answer, and missing evidence is never treated as proof.
+- "Not affected" applies only to the site and environment checked.
+- Switching between modes keeps your answers for that page session. The mode and your answers are not saved across a reload. The [hosted pilot](./docs/hosted-pilot.md) UI has no Guided mode.
+
 Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** uses a private local CLI profile by default; it does not change your environment. If you provide `AZURE_CONFIG_DIR`, that explicit profile is used instead.
 
 `npm ci` installs [locked dependencies](./package-lock.json). For implementation tests and a programmatic synthetic audit, see the [contributor guide](./CONTRIBUTING.md#testing-changes).
@@ -123,7 +134,7 @@ Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** 
 4. Analyze the selected site, inspect errors and exceptions, and review each proposed column against actual callers and metadata. Independently assess web roles, table permissions and applicable column controls; the current security snapshot is incomplete.
 5. Obtain explicit organizational approval and apply the reviewed settings externally through a supported, narrowly scoped process. No cockpit live approval applies a setting. Do not upload a whole website, edit permissions, or automatically restore `*`.
 6. On the plan, **Reconcile an external change** records an operator declaration and requests read-only checks. It is not proof of approval or application. Production requires the additional displayed confirmation. Reconcile actual values independently and exercise appropriate role/column and feature journeys. Missing evidence remains unverified.
-7. Download the evidence JSON and **printable CAB report** for each site. Open the HTML report locally in a browser and use Print to save a PDF if needed. The report includes a redacted JSON snapshot; compare its evidence SHA-256 with the separately downloaded JSON's `integrity.sha256` (download again if the mission changed between exports). The hash is an integrity check, not a signature, deployment attestation, or environment-wide sign-off. Review both files for sensitive information before sharing.
+7. Download the evidence JSON and **printable CAB report** for each site. Open the HTML report locally in a browser and use Print to save a PDF if needed. Its decision guide groups common recorded findings and describes conditional workload impacts. Review the full findings, warnings and gates too, as the guide does not cover every issue. The report includes a redacted JSON snapshot; compare its evidence SHA-256 with the separately downloaded JSON's `integrity.sha256` (download again if the mission changed between exports). The hash is an integrity check, not a signature, deployment attestation, or environment-wide sign-off. Review both files for sensitive information before sharing.
 
 If application or verification fails, preserve the outcome, independently inspect actual state, recollect, and seek fresh approval before retrying. Production, drift watch, and automatic retries are read-only; normal cockpit missions do not approve interactive mutations.
 
