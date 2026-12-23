@@ -2,18 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { z } from "zod";
 import {
-  journeyDtoSchema, journeySchema, missionSchema as baseMissionSchema, profileSchema, sitesSchema, stateSchema,
+  inventorySchema as baseInventorySchema, journeyDtoSchema, journeySchema, missionSchema as baseMissionSchema, profileSchema, sitesSchema, stateSchema,
   summarize, targetInputSchema, targetSchema,
 } from "../types.ts";
 import type { Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
-import { columnSecuritySchema, sourceProvenanceSchema } from "../../core/qualification.ts";
+import { sourceProvenanceSchema } from "../../core/qualification.ts";
+import { ApiError, Badge, Field, Icon, Panel, api, get, icons, keyName } from "./shared.tsx";
+import type { OperationRunner } from "./shared.tsx";
+import { ScopePanel } from "./ScopePanel.tsx";
 import { GuidedMode } from "./GuidedMode.tsx";
 import { initialFlow } from "./guided.ts";
 import type { GuidedFlow } from "./guided.ts";
 
 const missionSchema = baseMissionSchema.and(z.object({
-  inventory: z.object({ columnSecurity: columnSecuritySchema.optional() }).optional(),
+  inventory: baseInventorySchema.optional(),
   scan: z.object({ provenance: sourceProvenanceSchema.optional() }).optional(),
 }));
 const cockpitStateSchema = stateSchema.and(z.object({
@@ -25,28 +28,6 @@ type CockpitState = z.infer<typeof cockpitStateSchema>;
 
 declare const __PORTALSCOPE_BUILD__: string;
 
-const icons = {
-  radar: "M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 12l8-8M12 11v2M11 12h2",
-  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-  shield: "M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6",
-  code: "M8 5l-6 7 6 7M16 5l6 7-6 7M14 3l-4 18",
-  check: "M5 12l4 4L19 6", x: "M6 6l12 12M18 6L6 18",
-  file: "M14 2H5v20h14V7zM14 2v6h5M8 12h8M8 16h8",
-  settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
-  play: "M7 3l14 9-14 9z", plus: "M12 4v16M4 12h16",
-  arrow: "M4 12h16M14 6l6 6-6 6", moon: "M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12",
-  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2",
-  refresh: "M20 7a9 9 0 1 0 1 8M20 2v6h-6",
-  alert: "M12 3L2 21h20zM12 9v5M12 17v1",
-  download: "M12 3v12M7 10l5 5 5-5M4 16v5h16v-5",
-  lock: "M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4",
-  clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v6l4 2",
-  link: "M10 13l4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M13 17a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1",
-};
-function Icon({ name, size = 18, spinning = false }: { name: keyof typeof icons; size?: number; spinning?: boolean }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
-    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={spinning ? "spinner" : undefined}><path d={icons[name]} /></svg>;
-}
 export function Brand() {
   return <div className="brand"><div className="brand-mark"><svg width="26" height="26" viewBox="0 0 48 48" fill="none"
     stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -57,30 +38,6 @@ export function Brand() {
     <circle cx="34" cy="34" r="1.5" fill="currentColor" stroke="none" />
   </svg></div>
     <div><strong>PortalScope</strong><small>Power Pages column audit</small></div></div>;
-}
-const keyName = "power-pages-cockpit-key";
-class ApiError extends Error {
-  readonly status: number;
-  constructor(message: string, status: number) { super(message); this.status = status; }
-}
-async function api<T>(path: string, schema: z.ZodType<T>, payload?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    method: payload === undefined ? "GET" : "POST",
-    headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}`, ...(payload !== undefined ? { "Content-Type": "application/json" } : {}) },
-    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
-    signal: AbortSignal.timeout(path === "/auth/login" ? 200000 : 90000),
-  });
-  const value: unknown = await response.json();
-  if (!response.ok) {
-    const error = z.object({ error: z.string() }).safeParse(value);
-    throw new ApiError(error.success ? error.data.error : `Cockpit request failed: HTTP ${response.status}`, response.status);
-  }
-  return schema.parse(value);
-}
-function Badge({ value }: { value: string }) {
-  const mood = /FAIL|BLOCKED|prod/.test(value) ? "bad" : /CONFIG_VERIFIED|UNVERIFIED|CAPTURING|PAUSED/.test(value) ? "warn" :
-    /VERIFIED|PASS|READY|ANONYMOUS/.test(value) ? "good" : /SYNTHETIC|REVIEWED/.test(value) ? "accent" : "";
-  return <span className={`badge ${mood}`}>{value.replaceAll("_", " ")}</span>;
 }
 export function DisclaimerNotice({ hosted = false }: { hosted?: boolean }) {
   return <footer className="site-disclaimer" aria-label="Project disclaimer">
@@ -100,15 +57,6 @@ function Modal({ open, title, close, children }: { open: boolean; title: string;
     <button className="icon-button ghost" aria-label="Close dialog" onClick={close}><Icon name="x" /></button></div>
     <div className="dialog-body">{children}</div><DisclaimerNotice /></dialog>;
 }
-function Panel({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="panel"><div className="panel-header"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</div>{children}</section>;
-}
-function Field({ name, title, required = false, value, type = "text", help, full = false }: {
-  name: string; title: string; required?: boolean; value?: string; type?: string; help?: string; full?: boolean;
-}) {
-  return <label className={`field ${full ? "full" : ""}`}>{title}<input name={name} type={type} required={required} defaultValue={value} />{help && <small>{help}</small>}</label>;
-}
-const get = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 const phases: { id: Phase; name: string; detail: string; icon: keyof typeof icons }[] = [
   { id: "collect", name: "Identify", detail: "Website inventory", icon: "radar" },
   { id: "scan", name: "Analyze", detail: "Source-bound calls", icon: "code" },
@@ -117,11 +65,12 @@ const phases: { id: Phase; name: string; detail: string; icon: keyof typeof icon
   { id: "apply", name: "Modify", detail: "Synthetic only here", icon: "settings" },
   { id: "verify", name: "Verify", detail: "Read-back + browser", icon: "check" },
 ];
-type Tab = "overview" | "plan" | "calls" | "verify" | "history" | "setup";
+type Tab = "overview" | "plan" | "calls" | "verify" | "history" | "scope" | "setup";
 const nav: { id: Tab; name: string; icon: keyof typeof icons }[] = [
   { id: "overview", name: "Command center", icon: "grid" }, { id: "plan", name: "Change plans", icon: "shield" },
   { id: "calls", name: "Call sites & exceptions", icon: "code" }, { id: "verify", name: "Verification", icon: "check" },
-  { id: "history", name: "Mission history", icon: "clock" }, { id: "setup", name: "Connections & sessions", icon: "settings" },
+  { id: "history", name: "Mission history", icon: "clock" }, { id: "scope", name: "Scope reconciliation", icon: "file" },
+  { id: "setup", name: "Connections & sessions", icon: "settings" },
 ];
 
 function VerificationDimensions({ mission }: { mission: Mission }) {
@@ -173,6 +122,7 @@ function RegisteredTargets({ state, mission, open }: { state: CockpitState | nul
   const failed = rows.filter(row => row.latest && ["FAILED", "CANCELLED"].includes(row.latest.status)).length;
   const unsupported = rows.filter(row => row.detail?.inventory?.columnSecurity?.status === "UNSUPPORTED").length;
   const inspected = rows.filter(row => row.detail?.inventory?.columnSecurity).length;
+  const selectedInventory = rows.find(row => row.detail)?.detail?.inventory;
   return <Panel title="Registered-target environment register" subtitle="Registered-only scope, not independent administrative discovery or authoritative sign-off.">
     <div className="panel-body">
       {!!state?.historyDiagnostics.length && <p><strong>HISTORY INCOMPLETE.</strong> Damaged or missing records are excluded below.
@@ -187,6 +137,21 @@ function RegisteredTargets({ state, mission, open }: { state: CockpitState | nul
         <li>Unsupported column controls (known): {unsupported}/{total}; detail unknown: {total - inspected}/{total}</li>
         <li>Independent sign-off unverified: {total}/{total}</li>
       </ul>
+      {selectedInventory && <ul className="scope-counts" aria-label="Selected inventory collection coverage">
+        <li>Site settings: {selectedInventory.coverage?.siteSettings ?
+          `${selectedInventory.coverage.siteSettings.status.toUpperCase()}; ${selectedInventory.coverage.siteSettings.recordsRead} records read; ` +
+          `${selectedInventory.coverage.siteSettings.relevantRecords} Web API settings; pagination ${selectedInventory.coverage.siteSettings.paginationComplete ? "complete" : "incomplete"}` :
+          "UNKNOWN / legacy coverage not recorded"}</li>
+        <li>Settings diagnosis: {selectedInventory.configurationIssues === undefined ? "UNKNOWN / legacy evidence" :
+          selectedInventory.configurationIssues.length ? `ISSUES (${selectedInventory.configurationIssues.length})` : "VALID"}</li>
+        <li>Table metadata: {selectedInventory.coverage?.tableMetadata ?
+          `${selectedInventory.coverage.tableMetadata.status.toUpperCase()}; ${selectedInventory.coverage.tableMetadata.recordsRead}/${selectedInventory.coverage.tableMetadata.expectedRecords} tables` :
+          "UNKNOWN / legacy coverage not recorded"}</li>
+        <li>Roles and permissions: {selectedInventory.coverage?.accessMetadata ?
+          `${selectedInventory.coverage.accessMetadata.status.toUpperCase()}; ${selectedInventory.coverage.accessMetadata.recordsRead} records; ` +
+          `pagination ${selectedInventory.coverage.accessMetadata.paginationComplete ? "complete" : "incomplete"}` :
+          "UNKNOWN / legacy coverage not recorded"}</li>
+      </ul>}
     </div>
     <div className="table-wrap"><table><thead><tr><th>Registered scope</th><th>Latest stored live run</th><th>Evidence limits</th><th>Action</th></tr></thead><tbody>
       {rows.map(({ target, latest, history, detail }) => <tr key={target.id}>
@@ -403,23 +368,24 @@ export function App() {
         onSynthetic={() => void run("Training", () => launch())}
         onConnect={openTarget}
         onAdvanced={next => { setGuided(false); setTab(next); }} /></> : <>
-      <div className="page-heading"><div><p className="eyebrow">Column access remediation</p><h1>{tab === "history" ? "Mission history" : tab === "setup" ? "Connections & sessions" : mission ? mission.target.name : "Your operation, under control."}</h1>
-        <p>{mission && !["history", "setup"].includes(tab) ? `Mission ${mission.id.slice(0, 8)} / ${mission.target.environment.toUpperCase()} / ${mission.mode === "synthetic" ? "isolated synthetic training" : "selected live website"}` :
+      <div className="page-heading"><div><p className="eyebrow">Column access remediation</p><h1>{tab === "history" ? "Mission history" : tab === "setup" ? "Connections & sessions" :
+        tab === "scope" ? "Scope reconciliation" : mission ? mission.target.name : "Your operation, under control."}</h1>
+        <p>{mission && !["history", "setup", "scope"].includes(tab) ? `Mission ${mission.id.slice(0, 8)} / ${mission.target.environment.toUpperCase()} / ${mission.mode === "synthetic" ? "isolated synthetic training" : "selected live website"}` :
           "Collect website-scoped evidence, review a proposed allow list, and assess the recorded verification scope."}</p></div>
         <div className="actions"><button disabled={!!busy} onClick={() => void run("Training", () => launch())}><Icon name="play" />Try synthetic mission</button>
           <button className="primary" disabled={!!busy} onClick={openTarget}><Icon name="plus" />Connect website</button></div></div>
       {statusBanners}
-      {mode && !["history", "setup"].includes(tab) && <div className="banner info"><Icon name="shield" /><div><strong>SYNTHETIC TRAINING / NOT LIVE EVIDENCE</strong>
+      {mode && !["history", "setup", "scope"].includes(tab) && <div className="banner info"><Icon name="shield" /><div><strong>SYNTHETIC TRAINING / NOT LIVE EVIDENCE</strong>
         <p>This mission uses fabricated metadata and code. Applying its plan is a simulation and never changes a Power Pages environment.</p></div></div>}
-      {mission?.mode === "live" && !["history", "setup"].includes(tab) && <div className="banner warning"><Icon name="shield" /><div><strong>LIVE BATCH / MANUAL ONLY</strong>
+      {mission?.mode === "live" && !["history", "setup", "scope"].includes(tab) && <div className="banner warning"><Icon name="shield" /><div><strong>LIVE BATCH / MANUAL ONLY</strong>
         <p>This cockpit does not apply live settings changes. Historical statuses are scoped evidence, not authoritative sign-off.</p></div></div>}
       {historyBanner}
-      {mission?.error && !["history", "setup"].includes(tab) && <div className="banner error"><Icon name="alert" /><div><strong>Mission did not complete</strong><p>{mission.error}</p></div></div>}
+      {mission?.error && !["history", "setup", "scope"].includes(tab) && <div className="banner error"><Icon name="alert" /><div><strong>Mission did not complete</strong><p>{mission.error}</p></div></div>}
 
-      {["overview", "setup"].includes(tab) && <RegisteredTargets state={state} mission={mission} open={id => { setSelectedId(id); setTab("overview"); }} />}
-      {mission && !["history", "setup"].includes(tab) && <VerificationDimensions mission={mission} />}
+      {["overview", "setup", "scope"].includes(tab) && <RegisteredTargets state={state} mission={mission} open={id => { setSelectedId(id); setTab("overview"); }} />}
+      {mission && !["history", "setup", "scope"].includes(tab) && <VerificationDimensions mission={mission} />}
 
-      {tab === "history" ? <Panel title="Recorded operations" subtitle="Historical statuses reflect recorded scope, not authoritative live sign-off. Synthetic evidence is not live evidence.">
+      {tab === "scope" ? <ScopePanel busy={busy} run={run} /> : tab === "history" ? <Panel title="Recorded operations" subtitle="Historical statuses reflect recorded scope, not authoritative live sign-off. Synthetic evidence is not live evidence.">
         <div className="table-wrap"><table><thead><tr><th>Mission / target</th><th>Status</th><th>Changes</th><th>Calls</th><th>Started</th><th /></tr></thead><tbody>
           {state?.missions.map(row => <tr key={row.id}><td><strong>{row.target.name}</strong><code>{row.id.slice(0, 8)}</code> <Badge value={row.mode === "synthetic" ? "SYNTHETIC" : row.target.environment} /></td>
             <td><Badge value={row.status} /></td><td>{row.changes}</td><td>{row.resolved}/{row.calls}</td><td>{new Date(row.createdAt).toLocaleString()}</td>
@@ -507,7 +473,7 @@ export function App() {
           return <div className={`phase ${done ? "done" : index === currentIndex ? "current" : ""}`} key={phase.id}>
             <div className="phase-circle"><Icon name={done ? "check" : phase.icon} /></div><strong>{phase.name}</strong><small>{phase.detail}</small></div>;
         })}</div></Panel>
-        <nav className="tabbar" aria-label="Current mission">{nav.filter(item => !["history", "setup"].includes(item.id)).map(item =>
+        <nav className="tabbar" aria-label="Current mission">{nav.filter(item => !["history", "setup", "scope"].includes(item.id)).map(item =>
           <button key={item.id} className={tab === item.id ? "active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => setTab(item.id)}>{item.name}</button>)}</nav>
         <div style={{ marginTop: 20 }}>
         {tab === "overview" ? <div className="grid-two"><div><Panel title="Proposed configuration gates" subtitle="Current wildcard failures are expected; the proposed configuration must pass every gate.">

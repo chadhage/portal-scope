@@ -5,7 +5,8 @@ import { assessEnvironment, parseEnvironmentAssessmentInput, reconcileAdministra
 import type { EnvironmentAssessmentInput, SiteIdentity, SiteOutcome } from "../cockpit/environment.ts";
 
 const site = (id: string, dataModel: SiteIdentity["dataModel"] = "standard"): SiteIdentity => ({ id, name: id, dataModel });
-function collected(identity: SiteIdentity): SiteOutcome {
+type CollectedOutcome = Extract<SiteOutcome, { status: "collected" }>;
+function collected(identity: SiteIdentity): CollectedOutcome {
   const value = inventory();
   value.siteId = identity.id;
   value.dataModel = identity.dataModel;
@@ -35,11 +36,82 @@ test("assesses wildcard settings on disabled and ambiguous tables", () => {
     { id: "4", name: "Webapi/contact/enabled", value: "true" },
     { id: "5", name: "Webapi/other/fields", value: "*" },
   ];
+  a.inventory.coverage!.siteSettings = {
+    status: "complete", recordsRead: 5, relevantRecords: 5, paginationComplete: true,
+  };
   const result = assessEnvironment(input([one, other], [a, b]));
   assert.equal(result.status, "complete");
   assert.equal(result.wildcardStatus, "present");
   assert.deepEqual(result.sites[0]!.wildcards.map(row => [row.table, row.enabled]),
     [["Account", "disabled"], ["contact", "enabled"], ["other", "unknown"]]);
+});
+
+test("complete settings coverage can establish wildcard absence despite incomplete permission names", () => {
+  const one = site("one"), row = collected(one);
+  row.inventory.errors.push("Missing display name 'adx_name' for adx_entitypermission(permission-1); access metadata is incomplete.");
+  row.inventory.coverage!.accessMetadata = {
+    status: "incomplete", recordsRead: 1, paginationComplete: true,
+  };
+  const result = assessEnvironment(input([one], [row]));
+  const assessment = result.sites[0]!;
+  assert.equal(assessment.status, "incomplete");
+  assert.equal(assessment.settingsCollectionStatus, "complete");
+  assert.equal(assessment.configurationStatus, "valid");
+  assert.equal(assessment.accessMetadataStatus, "incomplete");
+  assert.equal(assessment.wildcardStatus, "absent");
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.wildcardStatus, "absent");
+  assert.equal(result.counts.wildcardAbsent, 1);
+  assert.equal(result.counts.wildcardUnknown, 0);
+});
+
+test("unknown or inconsistent settings coverage cannot establish absence but retains positive findings", () => {
+  const one = site("one"), legacy = collected(one);
+  delete legacy.inventory.coverage;
+  delete legacy.inventory.configurationIssues;
+  assert.equal(assessEnvironment(input([one], [legacy])).sites[0]!.wildcardStatus, "unknown");
+
+  const malformed = collected(one);
+  malformed.inventory.settings.push({ id: "ambiguous", name: "Webapi//fields", value: "*" });
+  malformed.inventory.coverage!.siteSettings.recordsRead++;
+  malformed.inventory.coverage!.siteSettings.relevantRecords++;
+  malformed.inventory.configurationIssues = ["Malformed Web API setting name: Webapi//fields"];
+  malformed.inventory.errors = [...malformed.inventory.configurationIssues];
+  assert.equal(assessEnvironment(input([one], [malformed])).sites[0]!.wildcardStatus, "unknown");
+
+  const partial = collected(one);
+  partial.inventory.settings[1]!.value = "*";
+  partial.inventory.coverage!.siteSettings = {
+    status: "incomplete", recordsRead: 3, relevantRecords: 3, paginationComplete: false,
+  };
+  const partialResult = assessEnvironment(input([one], [partial])).sites[0]!;
+  assert.equal(partialResult.settingsCollectionStatus, "incomplete");
+  assert.equal(partialResult.wildcardStatus, "present");
+});
+
+test("unrelated configuration issues do not hide a complete no-field-wildcard result", () => {
+  const one = site("one"), row = collected(one);
+  row.inventory.settings = [
+    { id: "inner-error", name: "Webapi/error/innererror", value: "invalid" },
+    { id: "enabled", name: "Webapi/fixture_order/enabled", value: "*" },
+  ];
+  row.inventory.coverage!.siteSettings = {
+    status: "complete", recordsRead: 2, relevantRecords: 2, paginationComplete: true,
+  };
+  row.inventory.configurationIssues = [
+    "Invalid Web API InnerError value: Webapi/error/innererror",
+    "Invalid Web API enabled value: Webapi/fixture_order/enabled",
+    "Unexpected wildcard in non-fields setting: Webapi/fixture_order/enabled",
+    "Expected one public Power Pages Web API Columns view for fixture_order; found 0.",
+  ];
+  row.inventory.errors = [...row.inventory.configurationIssues];
+
+  const result = assessEnvironment(input([one], [row]));
+  assert.equal(result.sites[0]!.settingsCollectionStatus, "complete");
+  assert.equal(result.sites[0]!.configurationStatus, "issues");
+  assert.equal(result.sites[0]!.status, "incomplete");
+  assert.equal(result.sites[0]!.wildcardStatus, "absent");
+  assert.deepEqual(result.sites[0]!.wildcards, []);
 });
 
 test("organization binding rejects cross-org and unbound inventories even with matching labels and IDs", () => {
@@ -154,6 +226,8 @@ test("denominators distinguish collection states without duplicate or orphan inf
   const ok = collected(sites[0]!), partial = collected(sites[1]!);
   assert.equal(ok.status, "collected"); assert.equal(partial.status, "collected");
   ok.inventory.settings.push({ id: "wild", name: "Webapi/account/fields", value: "*" });
+  ok.inventory.coverage!.siteSettings.recordsRead++;
+  ok.inventory.coverage!.siteSettings.relevantRecords++;
   partial.inventory.errors.push("metadata unavailable");
   const request = input(sites, [ok, partial,
     { siteId: "failed", dataModel: "standard", status: "failed", reason: "403" },
@@ -164,14 +238,73 @@ test("denominators distinguish collection states without duplicate or orphan inf
   const result = assessEnvironment(request);
   assert.deepEqual(result.counts, {
     administrativeListed: 7, administrativeUnique: 7, discoveredListed: 6, discoveredUnique: 6,
-    denominator: 7, collected: 2, complete: 1, failed: 1, excluded: 1, unassessed: 3, wildcardPresent: 1,
-    missing: 1, extra: 0, duplicateAdministrativeIdentities: 0, duplicateDiscoveredIdentities: 0,
-    duplicateOutcomeIdentities: 1, outcomeRows: 7, undiscoveredOutcomeIdentities: 1,
+    denominator: 8, collected: 2, complete: 1,     failed: 1, excluded: 1, unassessed: 4, wildcardPresent: 1, wildcardAbsent: 1, wildcardUnknown: 6,
+    missing: 1, extra: 0, unregistered: 0, duplicateAdministrativeIdentities: 0, duplicateDiscoveredIdentities: 0,
+        duplicateRegisteredIdentities: 0,    duplicateOutcomeIdentities: 1, outcomeRows: 7, undiscoveredOutcomeIdentities: 1,
   });
   assert.deepEqual(result.duplicateOutcomes, [{ siteId: "duplicate", dataModel: "standard", outcomeCount: 2 }]);
   assert.deepEqual(result.undiscoveredOutcomes, [{ siteId: "orphan", dataModel: "standard", outcomeCount: 1 }]);
   assert.equal(result.wildcardStatus, "present");
   assert.equal(result.status, "incomplete");
+});
+
+test("outcomes and registered targets outside the reconciled lists block wildcard absence", () => {
+  const one = site("one"), stray = site("stray");
+  const base = () => {
+    const r = input([one], [collected(one)]); r.registeredSites = [one]; return r;
+  };
+  const withOutcome = (outcome: SiteOutcome) => {
+    const r = base(); return { ...r, outcomes: [...r.outcomes, outcome] };
+  };
+  assert.equal(assessEnvironment(base()).wildcardStatus, "absent");
+  assert.equal(assessEnvironment(base()).counts.unregistered, 0);
+
+  const undiscovered = withOutcome(collected(stray));
+  let result = assessEnvironment(undiscovered);
+  assert.equal(result.status, "incomplete");
+  assert.equal(result.wildcardStatus, "unknown");
+  assert.equal(result.counts.denominator, 2);
+
+  const excluded = withOutcome({ siteId: "stray", dataModel: "standard", status: "excluded", reason: "synthetic exclusion" });
+  assert.equal(assessEnvironment(excluded).wildcardStatus, "unknown");
+
+  const registeredOnly = base(); registeredOnly.registeredSites!.push(stray);
+  result = assessEnvironment(registeredOnly);
+  assert.deepEqual(result.reconciliation.extra, [stray]);
+  assert.equal(result.reconciliation.status, "mismatch");
+  assert.equal(result.wildcardStatus, "unknown");
+
+  const unregistered = base(); unregistered.registeredSites = [];
+  result = assessEnvironment(unregistered);
+  assert.deepEqual(result.reconciliation.unregistered, [one]);
+  assert.deepEqual(result.reconciliation.extra, []);
+  assert.equal(result.reconciliation.status, "mismatch");
+  assert.equal(result.counts.unregistered, 1);
+  assert.ok(result.reconciliation.reasons.some(reason => /registered target missing/i.test(reason)));
+  assert.equal(result.wildcardStatus, "unknown");
+
+  const omitted = base(); delete omitted.registeredSites;
+  result = assessEnvironment(omitted);
+  assert.deepEqual(result.reconciliation.unregistered, []);
+  assert.equal(result.wildcardStatus, "absent");
+  const parsed = parseEnvironmentAssessmentInput(JSON.parse(JSON.stringify(omitted)));
+  assert.equal(parsed.registeredSites, undefined);
+});
+
+test("duplicate registered targets for one site are a mismatch and can never yield wildcard absence", () => {
+  const one = site("one");
+  const request = input([one], [collected(one)]);
+  request.registeredSites = [one, { ...one, name: "second registration" }, site("ONE")];
+  const result = assessEnvironment(request);
+  assert.deepEqual(result.reconciliation.duplicateRegisteredSites, [one]);
+  assert.deepEqual(result.reconciliation.unregistered, []);
+  assert.equal(result.reconciliation.status, "mismatch");
+  assert.equal(result.counts.duplicateRegisteredIdentities, 1);
+  assert.ok(result.reconciliation.reasons.some(reason => /duplicate site identities/i.test(reason)));
+  assert.equal(result.wildcardStatus, "unknown");
+  const single = input([one], [collected(one)]);
+  single.registeredSites = [one];
+  assert.equal(assessEnvironment(single).wildcardStatus, "absent");
 });
 
 test("denominators count repeated discovered identities once and reject mismatched collection identity", () => {

@@ -8,6 +8,17 @@ import { journeyDtoSchema, missionSchema, profileSchema, targetInputSchema, targ
 import type { Journey, Mission, RoleProfile, Target } from "./types.ts";
 import { administrativeInventoryRecordSchema, environmentAssessmentRecordSchema } from "./register.ts";
 import type { AdministrativeInventoryRecord, EnvironmentAssessmentRecord } from "./register.ts";
+import { SCOPE_CONTRACT_VERSION, compareInstants, discoverySnapshotSchema, dispositionRecordSchema, scopeSignOffSchema } from "./scope-contract.ts";
+import type { DiscoverySnapshot, DispositionRecord, ScopeSignOff } from "./scope-contract.ts";
+
+const dispositionInputSchema = dispositionRecordSchema.omit({ contractVersion: true, sequence: true });
+
+export interface ScopeEvidence {
+  inventory: AdministrativeInventoryRecord;
+  discoverySnapshots: DiscoverySnapshot[];
+  dispositions: DispositionRecord[];
+  signOffs: ScopeSignOff[];
+}
 
 export interface HistoryDiagnostic {
   missionId: string;
@@ -113,12 +124,101 @@ export class Store {
       await this.write("administrative-inventories.json", [...records, parsed]);
     });
   }
-  private async serializeRegisterWrite(operation: () => Promise<void>): Promise<void> {
+  async discoverySnapshots(): Promise<DiscoverySnapshot[]> {
+    return this.appendOnlyRecords("discovery-snapshots.json", discoverySnapshotSchema);
+  }
+  // Returns the stored record: capturedAt is made strictly increasing per organization origin and environment
+  // (new = max existing + 1 ms when it would not be later), so "newest snapshot" by capturedAt is never a tie. No stored
+  // hash covers capturedAt; the snapshot digest is computed from the stored record at review time.
+  async saveDiscoverySnapshot(record: DiscoverySnapshot): Promise<DiscoverySnapshot> {
+    const parsed = discoverySnapshotSchema.parse(record);
+    return this.serializeRegisterWrite(async () => {
+      const records = await this.discoverySnapshots();
+      if (records.some(row => row.id === parsed.id)) throw new Error("A discovery snapshot cannot be overwritten.");
+      const origin = new URL(parsed.orgUrl).origin;
+      const newest = records.filter(row => row.environment === parsed.environment && new URL(row.orgUrl).origin === origin)
+        .reduce((max, row) => Math.max(max, Date.parse(row.capturedAt)), Number.NEGATIVE_INFINITY);
+      const stored = Date.parse(parsed.capturedAt) > newest ? parsed
+        : discoverySnapshotSchema.parse({ ...parsed, capturedAt: new Date(newest + 1).toISOString() });
+      await this.write("discovery-snapshots.json", [...records, stored]);
+      return stored;
+    });
+  }
+  async dispositions(): Promise<DispositionRecord[]> {
+    return this.appendOnlyRecords("scope-dispositions.json", dispositionRecordSchema);
+  }
+  // The store, not the caller, assigns `sequence` and `contractVersion`; both happen inside the serialized write
+  // so concurrent appends receive unique, contiguous sequence numbers.
+  async appendDisposition(input: Omit<DispositionRecord, "sequence" | "contractVersion">): Promise<DispositionRecord> {
+    const parsed = dispositionInputSchema.parse(input);
+    return this.serializeRegisterWrite(async () => {
+      await this.requireAdministrativeInventory(parsed.administrativeInventoryId);
+      if (parsed.discoverySnapshotId !== undefined &&
+          !(await this.discoverySnapshots()).some(row => row.id === parsed.discoverySnapshotId)) {
+        throw new Error("The referenced discovery snapshot does not exist.");
+      }
+      const records = await this.dispositions();
+      if (records.some(row => row.id === parsed.id)) throw new Error("A scope disposition cannot be overwritten.");
+      const sequence = records.reduce((highest, row) => Math.max(highest, row.sequence), 0) + 1;
+      const stored = dispositionRecordSchema.parse({ ...parsed, contractVersion: SCOPE_CONTRACT_VERSION, sequence });
+      await this.write("scope-dispositions.json", [...records, stored]);
+      return stored;
+    });
+  }
+  async scopeSignOffs(): Promise<ScopeSignOff[]> {
+    return this.appendOnlyRecords("scope-signoffs.json", scopeSignOffSchema);
+  }
+  async saveScopeSignOff(record: ScopeSignOff): Promise<void> {
+    await this.appendOnly("scope-signoffs.json", scopeSignOffSchema, record, "A scope sign-off", async parsed => {
+      await this.requireAdministrativeInventory(parsed.administrativeInventoryId);
+      if (parsed.discoverySnapshotId !== undefined &&
+          !(await this.discoverySnapshots()).some(row => row.id === parsed.discoverySnapshotId)) {
+        throw new Error("The referenced discovery snapshot does not exist.");
+      }
+    });
+  }
+  // Undefined when the administrative inventory is unknown. Discovery snapshots are limited to the same
+  // organization and environment; one consistent read of every register file runs behind the write queue.
+  async scopeEvidence(administrativeInventoryId: string): Promise<ScopeEvidence | undefined> {
+    return this.serializeRegisterWrite(async () => {
+      const inventory = (await this.administrativeInventories()).find(row => row.id === administrativeInventoryId);
+      if (!inventory) return undefined;
+      const { orgUrl, environment } = inventory.manifest;
+      return {
+        inventory,
+        discoverySnapshots: (await this.discoverySnapshots())
+          .filter(row => row.environment === environment && new URL(row.orgUrl).origin === new URL(orgUrl).origin),
+        dispositions: (await this.dispositions()).filter(row => row.administrativeInventoryId === administrativeInventoryId),
+        signOffs: (await this.scopeSignOffs()).filter(row => row.administrativeInventoryId === administrativeInventoryId),
+      };
+    });
+  }
+  private async requireAdministrativeInventory(id: string): Promise<void> {
+    if (!(await this.administrativeInventories()).some(row => row.id === id)) {
+      throw new Error("The referenced administrative inventory does not exist.");
+    }
+  }
+  private async appendOnlyRecords<T>(name: string, schema: z.ZodType<T>): Promise<T[]> {
+    const value = await this.read(name);
+    return value === undefined ? [] : z.array(schema).parse(value);
+  }
+  private async appendOnly<T extends { id: string }>(
+    name: string, schema: z.ZodType<T>, record: T, label: string, check?: (record: T) => Promise<void>,
+  ): Promise<void> {
+    const parsed = schema.parse(record);
+    await this.serializeRegisterWrite(async () => {
+      const records = await this.appendOnlyRecords(name, schema);
+      if (records.some(row => row.id === parsed.id)) throw new Error(`${label} cannot be overwritten.`);
+      await check?.(parsed);
+      await this.write(name, [...records, parsed]);
+    });
+  }
+  private async serializeRegisterWrite<T>(operation: () => Promise<T>): Promise<T> {
     const previous = this.administrativeWrite;
     let release!: () => void;
     this.administrativeWrite = new Promise<void>(resolve => { release = resolve; });
     await previous;
-    try { await operation(); } finally { release(); }
+    try { return await operation(); } finally { release(); }
   }
   async environmentAssessments(): Promise<EnvironmentAssessmentRecord[]> {
     const value = await this.read("environment-assessments.json");
@@ -156,7 +256,7 @@ export class Store {
       }));
     this.damagedHistory = diagnostics.sort((a, b) => a.filename.localeCompare(b.filename));
     return missions.filter((row): row is Mission => row !== undefined)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => compareInstants(b.createdAt, a.createdAt) || b.id.localeCompare(a.id));
   }
   historyDiagnostics(): HistoryDiagnostic[] {
     return this.damagedHistory.map(row => ({ ...row }));

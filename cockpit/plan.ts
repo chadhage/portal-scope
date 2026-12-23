@@ -21,6 +21,7 @@ export function relevantSnapshotHash(inv: Inventory, scan: Scan): string {
     tables: sortedRows(inv.tables.map(table => ({
       ...table, attributes: strings(table.attributes), lookupAttributes: strings(table.lookupAttributes),
     }))),
+    coverage: inv.coverage ?? null, configurationIssues: inv.configurationIssues ?? null,
     security: securityHash(inv), errors: strings(inv.errors),
     sourceHash: scan.sourceHash, provenance: provenanceBinding(scan),
     sourceManifest: scan.manifest ? sortedRows(scan.manifest) : null,

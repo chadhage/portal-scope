@@ -11,15 +11,36 @@ import { Engine, evidenceFor, OperationError, syntheticSource } from "./engine.t
 import { sendReport } from "./report.ts";
 import { capabilities, sha256, toolPath } from "./source.ts";
 import { discoverSites } from "./collect.ts";
+import type { DiscoveryResult } from "./collect.ts";
 import { Store, defaultDataDirectory } from "./store.ts";
 import {
   externalDeclarationInputSchema, handoffApprovalInputSchema, journeySchema, monitorSchema,
   redact, resolutionSchema, summarize, targetInputSchema,
 } from "./types.ts";
 import type { Capability, Target } from "./types.ts";
-import { administrativeInventoryInputSchema, assessmentView, registeredAssessmentInput } from "./register.ts";
+import {
+  administrativeInventoryInputSchema, assessmentView, computeScopeReview, latestSnapshotId, registeredAssessmentInput, revalidateSignOff,
+} from "./register.ts";
+import type { AdministrativeInventoryRecord } from "./register.ts";
+import { ENVIRONMENTS } from "../core/types.ts";
+import {
+  ALLOWED_DISPOSITIONS, DIFFERENCE_KINDS, DISCOVERY_SOURCE,   DISPOSITION_KINDS, SCOPE_CONTRACT_VERSION,
+  scopeSignOffSchema, siteDispositionSchema, siteKeyOf, siteKeySchema,
+} from "./scope-contract.ts";
+import { scopeSignOffRequestSchema, STALE_REVIEW_MESSAGE } from "./scope-signoff-request.ts";
+import { resolutionProblem } from "./scope-readiness.ts";
+import type { DiscoverySnapshot } from "./scope-contract.ts";
 
 const uuid = z.string().uuid();
+const SCOPE_NOTICE = "Operator-supplied evidence: the administrative list, discovery snapshot, dispositions and sign-off are not independently authenticated, the approver identity is self-declared, and PortalScope's result is never authoritative.";
+const dispositionBodySchema = z.object({
+  site: siteKeySchema, difference: z.enum(DIFFERENCE_KINDS), kind: z.enum(DISPOSITION_KINDS),
+  reason: z.string().trim().min(10).max(1000), duplicateOf: siteKeySchema.optional(),
+  recordedBy: z.string().trim().min(1).max(256),
+}).strict();
+const reviewQuery = z.object({ administrativeInventoryId: uuid, discoverySnapshotId: uuid.optional() }).strict();
+const inventoryQuery = z.object({ administrativeInventoryId: uuid }).strict();
+
 const lockSchema = z.object({ pid: z.number().int().positive(), nonce: uuid });
 const connectionSchema = lockSchema.extend({
   origin: z.string().regex(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
@@ -102,17 +123,33 @@ async function lock(directory: string) {
     },
   };
 }
-async function body(request: IncomingMessage): Promise<unknown> {
-  if (!request.headers["content-type"]?.startsWith("application/json")) throw new OperationError("Send application/json.", 415);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    size += bytes.length;
-    if (size > 1024 * 1024) throw new OperationError("Request body exceeds 1 MB.", 413);
-    chunks.push(bytes);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+function body(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown> {
+  if (!request.headers["content-type"]?.startsWith("application/json")) return Promise.reject(new OperationError("Send application/json.", 415));
+  const tooLarge = () => new OperationError(`Request body exceeds ${maxBytes / (1024 * 1024)} MB.`, 413);
+  if (Number(request.headers["content-length"] ?? 0) > maxBytes) return Promise.reject(tooLarge());
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let overflowed = false;
+    request.on("data", (chunk: Buffer | string) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      size += bytes.length;
+      if (overflowed) return;
+      if (size > maxBytes) {
+        // Keep draining without storing so the client can finish sending and read the 413.
+        overflowed = true;
+        chunks.length = 0;
+        rejectBody(tooLarge());
+        return;
+      }
+      chunks.push(bytes);
+    });
+    request.on("end", () => {
+      if (overflowed) return;
+      try { resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown); } catch (error) { rejectBody(error); }
+    });
+    request.on("error", rejectBody);
+  });
 }
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -124,6 +161,8 @@ export interface ServerOptions {
   dataDirectory?: string;
   accessKey?: string;
   toolCapabilities?: Capability[];
+  // Test seam: replaces the read-only Dataverse site discovery.
+  discover?: (connection: Pick<Target, "orgUrl" | "credential" | "tenantId">) => Promise<DiscoveryResult>;
 }
 export async function startCockpit(options: ServerOptions) {
   const store = new Store(options.dataDirectory ?? process.env.COCKPIT_DATA_DIR ?? defaultDataDirectory(options.root));
@@ -150,6 +189,49 @@ export async function startCockpit(options: ServerOptions) {
     const row = await store.mission(uuid.parse(id));
     if (!row) throw new OperationError("Mission not found.", 404);
     return row;
+  }
+  async function loadReview(inventoryId: string, snapshotId?: string) {
+    const evidence = await store.scopeEvidence(inventoryId);
+    if (!evidence) throw new OperationError("Administrative inventory snapshot not found.", 404);
+    const missions = await store.missions();
+    if (store.historyDiagnostics().length) {
+      throw new OperationError("Mission history is incomplete: damaged or missing records must be inspected before reviewing site scope.", 409);
+    }
+    const snapshots = await store.discoverySnapshots();
+    let snapshot: DiscoverySnapshot | undefined;
+    if (snapshotId) {
+      snapshot = snapshots.find(row => row.id === snapshotId);
+      if (!snapshot) throw new OperationError("Discovery snapshot not found.", 404);
+      const manifest = evidence.inventory.manifest;
+      if (snapshot.environment !== manifest.environment || new URL(snapshot.orgUrl).origin !== new URL(manifest.orgUrl).origin) {
+        throw new OperationError("The discovery snapshot belongs to a different organization or environment than the administrative inventory.", 422);
+      }
+    }
+    const scope = { administrative: evidence.inventory, snapshot, targets: await store.targets(), missions,
+      dispositions: evidence.dispositions, signOffs: evidence.signOffs,
+      latestSnapshotId: latestSnapshotId(snapshots, evidence.inventory.manifest) };
+    return { ...scope, review: computeScopeReview(scope) };
+  }
+  async function assessmentViews(records: Awaited<ReturnType<Store["environmentAssessments"]>>) {
+    const administrativeInventories = await store.administrativeInventories();
+    const snapshots = await store.discoverySnapshots();
+    const context = {
+      administrativeInventories, snapshots,
+      dispositions: await store.dispositions(), signOffs: await store.scopeSignOffs(), targets: await store.targets(),
+      missions: await store.missions(),
+    };
+    return records.map(record => {
+      const administrative = administrativeInventories.find(row => row.id === record.administrativeInventoryId);
+      return assessmentView(record, revalidateSignOff(record, {
+        ...context, latestSnapshotId: administrative ? latestSnapshotId(snapshots, administrative.manifest) : undefined }), context.missions);
+    });
+  }
+  // Serializes each scope critical section (load evidence, validate, compute, persist, respond) within this process.
+  let exclusiveTail: Promise<unknown> = Promise.resolve();
+  function exclusive<T>(section: () => Promise<T>): Promise<T> {
+    const result = exclusiveTail.then(section);
+    exclusiveTail = result.catch(() => undefined);
+    return result;
   }
   const server = createServer((request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -188,43 +270,161 @@ export async function startCockpit(options: ServerOptions) {
         if (path === "/api/sites" && request.method === "POST") {
           const input = z.object({ orgUrl: targetInputSchema.shape.orgUrl, credential: targetInputSchema.shape.credential,
             tenantId: targetInputSchema.shape.tenantId }).strict().parse(await body(request));
-          return json(response, 200, await discoverSites(input));
+          return json(response, 200, await (options.discover ?? discoverSites)(input));
+        }
+        if (path === "/api/discovery-snapshots" && request.method === "POST") {
+          const input = z.object({ orgUrl: targetInputSchema.shape.orgUrl, credential: targetInputSchema.shape.credential,
+            tenantId: targetInputSchema.shape.tenantId, environment: z.enum(ENVIRONMENTS) }).strict().parse(await body(request));
+          const { environment, ...connection } = input;
+          const result = await (options.discover ?? discoverSites)(connection).catch((error: unknown) => {
+            // collect.ts throws an untyped Error when neither website model's metadata is readable.
+            if (error instanceof Error && /neither website model has readable metadata/.test(error.message)) {
+              throw new OperationError("Neither adx_website nor mspp_website could be read; confirm the credential can read Dataverse metadata and website tables.", 422);
+            }
+            throw error;
+          });
+          const snapshot: DiscoverySnapshot = {
+            contractVersion: SCOPE_CONTRACT_VERSION, id: randomUUID(), capturedAt: new Date().toISOString(),
+            orgUrl: new URL(input.orgUrl).origin, environment, source: DISCOVERY_SOURCE,
+            status: result.status, modelsQueried: result.modelsQueried, reasons: result.reasons,
+            sites: result.sites.map(({ id, name, dataModel, siteUrl }) => ({ id, name, dataModel, ...(siteUrl !== undefined ? { siteUrl } : {}) })),
+          };
+          return exclusive(async () => {
+            const stored = await store.saveDiscoverySnapshot(snapshot);
+            return json(response, 201, stored);
+          });
+        }
+        if (path === "/api/discovery-snapshots" && request.method === "GET") {
+          const query = z.object({ orgUrl: z.string().url().optional(), environment: z.enum(ENVIRONMENTS).optional() }).strict()
+            .parse(Object.fromEntries(url.searchParams));
+          const wanted = query.orgUrl ? new URL(query.orgUrl).origin : undefined;
+          return json(response, 200, { records: (await store.discoverySnapshots()).filter(row =>
+            (!wanted || new URL(row.orgUrl).origin === wanted) && (!query.environment || row.environment === query.environment)),
+          notice: SCOPE_NOTICE });
+        }
+        if (path === "/api/scope-review" && request.method === "GET") {
+          const query = reviewQuery.parse(Object.fromEntries(url.searchParams));
+          const { review, snapshot } = await loadReview(query.administrativeInventoryId, query.discoverySnapshotId);
+          return json(response, 200, {
+            administrativeInventoryId: query.administrativeInventoryId,
+            ...(snapshot ? { discoverySnapshotId: snapshot.id } : {}),
+            differences: review.differences, reconciliation: review.reconciliation,
+            registeredTargets: review.registeredTargets, unresolvedTargets: review.unresolvedTargets,
+            effectiveDispositions: review.effectiveDispositions, orphaned: review.orphaned, readiness: review.readiness,
+            blockers: review.blockers, unassessedSiteKeys: review.unassessedSiteKeys, unassessedSites: review.unassessedSites,
+            otherSnapshotDispositions: review.otherSnapshotDispositions, discovery: review.discovery,
+            digest: review.digest, signOffState: review.signOffState,
+            ...(review.signOff ? { latestSignOff: review.signOff } : {}),
+            signOffs: (await store.scopeSignOffs()).filter(row => row.administrativeInventoryId === query.administrativeInventoryId),
+            notice: SCOPE_NOTICE,
+          });
+        }
+        if (path === "/api/scope-dispositions" && request.method === "GET") {
+          const query = inventoryQuery.parse(Object.fromEntries(url.searchParams));
+          return json(response, 200, { records: (await store.dispositions())
+            .filter(row => row.administrativeInventoryId === query.administrativeInventoryId), notice: SCOPE_NOTICE });
+        }
+        if (path === "/api/scope-dispositions" && request.method === "POST") {
+          const input = z.object({ administrativeInventoryId: uuid, discoverySnapshotId: uuid.optional(),
+            disposition: dispositionBodySchema }).strict().parse(await body(request));
+          return exclusive(async () => {
+          const { review, snapshot: bound } = await loadReview(input.administrativeInventoryId, input.discoverySnapshotId);
+          const wanted = input.disposition;
+          const current = review.differences.find(row => row.difference === wanted.difference && siteKeyOf(row.site) === siteKeyOf(wanted.site));
+          if (!current) throw new OperationError("That site and difference are not a current difference; refresh the review.", 422);
+          if (!ALLOWED_DISPOSITIONS[wanted.difference].includes(wanted.kind)) {
+            throw new OperationError(`The disposition "${wanted.kind}" is not valid for ${wanted.difference}.`, 422);
+          }
+          if (wanted.duplicateOf) {
+            const known = new Set([...review.administrativeSites, ...review.discoverySites, ...review.resolved.registered.map(({ target, dataModel }) =>
+              ({ id: target.siteId, dataModel }))].map(siteKeyOf));
+            if (!known.has(siteKeyOf(wanted.duplicateOf))) {
+              throw new OperationError("duplicateOf must name a site in the administrative list, the discovery snapshot or the registered targets.", 422);
+            }
+          }
+          const disposition = siteDispositionSchema.parse({ ...wanted, site: current.site, recordedAt: new Date().toISOString() });
+          if (disposition.kind === "duplicate") {
+            const problem = resolutionProblem(current, disposition, new Set(review.differences.map(row => siteKeyOf(row.site))));
+            if (problem) throw new OperationError(`This duplicate disposition would not resolve the difference: ${problem}`, 422);
+          }
+          return json(response, 201, await store.appendDisposition({
+            id: randomUUID(), administrativeInventoryId: input.administrativeInventoryId,
+            ...(bound ? { discoverySnapshotId: bound.id } : {}), disposition }));
+          });
+        }
+        if (path === "/api/scope-signoffs" && request.method === "GET") {
+          const query = inventoryQuery.parse(Object.fromEntries(url.searchParams));
+          return json(response, 200, { records: (await store.scopeSignOffs())
+            .filter(row => row.administrativeInventoryId === query.administrativeInventoryId), notice: SCOPE_NOTICE });
+        }
+        if (path === "/api/scope-signoffs" && request.method === "POST") {
+          const input = scopeSignOffRequestSchema.parse(await body(request));
+          return exclusive(async () => {
+          const { review } = await loadReview(input.administrativeInventoryId, input.discoverySnapshotId);
+          if (input.reviewedAssessmentId) {
+            const reviewed = (await store.environmentAssessments()).find(row => row.id === input.reviewedAssessmentId);
+            if (!reviewed || reviewed.administrativeInventoryId !== input.administrativeInventoryId) {
+              throw new OperationError("The reviewed assessment does not exist for this administrative inventory.", 422);
+            }
+            if (input.discoverySnapshotId !== reviewed.discoverySnapshotId) {
+              throw new OperationError("The reviewed assessment was not created from the discovery snapshot bound by this sign-off.", 422);
+            }
+          }
+          if (input.expectedDigest !== review.digest) throw new OperationError(STALE_REVIEW_MESSAGE, 409);
+          const problems = [...review.blockers, ...(review.readiness.ready ? [] : review.readiness.reasons)];
+          if (problems.length) throw new OperationError(`The site scope is not ready for sign-off: ${problems.join(" ")}`, 409);
+          const { reviewedAssessmentId, expectedDigest: _expected, ...rest } = input;
+          const signOff = scopeSignOffSchema.parse({
+            ...rest, ...(reviewedAssessmentId ? { reviewedAssessmentId } : {}),
+            contractVersion: SCOPE_CONTRACT_VERSION, id: randomUUID(), signedAt: new Date().toISOString(), scopeDigest: review.digest,
+          });
+          await store.saveScopeSignOff(signOff);
+          return json(response, 201, signOff);
+          });
         }
         if (path === "/api/administrative-inventories" && request.method === "GET") {
           return json(response, 200, { records: await store.administrativeInventories(),
             notice: "Operator-supplied administrative snapshots are not independently authenticated and do not establish environment sign-off." });
         }
         if (path === "/api/administrative-inventories" && request.method === "POST") {
-          const manifest = administrativeInventoryInputSchema.parse(await body(request));
+          const manifest = administrativeInventoryInputSchema.parse(await body(request, 8 * 1024 * 1024));
           const record = { id: randomUUID(), receivedAt: new Date().toISOString(),
             independentVerification: "UNVERIFIED" as const, manifest };
+          return exclusive(async () => {
           await store.saveAdministrativeInventory(record);
           return json(response, 201, record);
+          });
         }
         if (path === "/api/environment-assessments" && request.method === "GET") {
           await store.missions();
           const historyDiagnostics = store.historyDiagnostics();
-          return json(response, 200, { records: (await store.environmentAssessments()).map(record => ({
-            ...assessmentView(record), historyDiagnostics,
+          return json(response, 200, { records: (await assessmentViews(await store.environmentAssessments())).map(view => ({
+            ...view, historyDiagnostics,
             ...(historyDiagnostics.length ? { notice: "History is incomplete: damaged or missing missions are unavailable. Historical snapshots cannot establish current evidence completeness or environment sign-off." } : {}),
           })), historyDiagnostics,
           notice: historyDiagnostics.length ? "History is incomplete; inspect original mission records before environment assessment." :
             "Historical snapshots do not establish current evidence completeness or environment sign-off." });
         }
         if (path === "/api/environment-assessments" && request.method === "POST") {
-          const input = z.object({ administrativeInventoryId: uuid }).strict().parse(await body(request));
-          const administrative = (await store.administrativeInventories()).find(record => record.id === input.administrativeInventoryId);
-          if (!administrative) throw new OperationError("Administrative inventory snapshot not found.", 404);
-          const missions = await store.missions();
-          if (store.historyDiagnostics().length) {
-            throw new OperationError("Mission history is incomplete: damaged or missing records must be inspected before creating a registered environment assessment.", 409);
-          }
+          const input = z.object({ administrativeInventoryId: uuid, discoverySnapshotId: uuid.optional() }).strict().parse(await body(request));
+          return exclusive(async () => {
+          const { administrative, snapshot, targets, missions, dispositions, signOffs, latestSnapshotId: latest, review } =
+            await loadReview(input.administrativeInventoryId, input.discoverySnapshotId);
           const record = {
             id: randomUUID(), createdAt: new Date().toISOString(), administrativeInventoryId: administrative.id,
-            ...registeredAssessmentInput(administrative, await store.targets(), missions),
+            ...registeredAssessmentInput(administrative, targets, missions, { snapshot, dispositions, signOffs, latestSnapshotId: latest }),
           };
           await store.saveEnvironmentAssessment(record);
-          return json(response, 201, assessmentView(record));
+          const revalidated = revalidateSignOff(record, {
+            administrativeInventories: [administrative], snapshots: snapshot ? [snapshot] : [], dispositions, signOffs, targets, missions,
+            latestSnapshotId: latest });
+          // A sign-off exists for this scope but is no longer current: report it as stale, as the review does, not as absent.
+          const { signOff: earlier } = review;
+          const scopeSignOff = revalidated.state === "none" && review.signOffState === "stale" && earlier
+            ? { state: "stale" as const, signOffId: earlier.id, approverName: earlier.approverName, approverRole: earlier.approverRole,
+                signedAt: earlier.signedAt } : revalidated;
+          return json(response, 201, assessmentView(record, scopeSignOff, missions));
+          });
         }
         if (path === "/api/auth/login" && request.method === "POST") {
           const input = z.object({ confirmed: z.literal(true), tenantId: uuid.optional() }).strict().parse(await body(request));
@@ -242,8 +442,11 @@ export async function startCockpit(options: ServerOptions) {
         if (path === "/api/targets" && request.method === "POST") {
           const input = targetInputSchema.parse(await body(request));
           const row = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
-          await store.saveTarget(row);
-          return json(response, 201, row);
+          // Registered targets are part of the scope digest, so registration joins the other scope writers' queue.
+          return exclusive(async () => {
+            await store.saveTarget(row);
+            return json(response, 201, row);
+          });
         }
         const watchTarget = /^\/api\/targets\/([a-f0-9-]+)\/watch$/.exec(path);
         if (watchTarget && request.method === "POST") {
@@ -415,7 +618,9 @@ export async function startCockpit(options: ServerOptions) {
     close: async () => {
       clearInterval(watcher);
       await engine.shutdown();
-      await new Promise<void>((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
+      const closed = new Promise<void>((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
+      server.closeAllConnections();
+      await closed;
       await release();
     },
   };

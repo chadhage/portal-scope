@@ -128,7 +128,7 @@ Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** 
 
 **Production release: NO-GO pending authorized qualification.** Start in nonproduction; no local result proves complete environment mitigation.
 
-1. Independently inventory every in-scope site and wildcard, including disabled-table settings. Record inaccessible, excluded and unknown sites explicitly; cockpit discovery is not independently reconciled.
+1. Independently inventory every in-scope site and wildcard, including disabled-table settings. Record inaccessible, excluded and unknown sites explicitly; cockpit discovery is not independently reconciled. The cockpit's **Scope reconciliation** tab compares an administrator-supplied list with a read-only discovery snapshot and registered targets and records a self-declared sign-off; see the [scope sign-off procedure](./docs/scope-signoff-procedure.md) and [administrator request](./docs/administrator-scope-request.md).
 2. Select **Connect website**, discover and confirm the organization, website record, hostname and environment classification. Labels are operator declarations.
 3. Acquire source separately using the appropriate traditional or SPA process. For SPA use original application source; local hashes identify scanned content, not the deployed release. Independently bind source to the deployed release.
 4. Analyze the selected site, inspect errors and exceptions, and review each proposed column against actual callers and metadata. Independently assess web roles, table permissions and applicable column controls; the current security snapshot is incomplete.
@@ -217,4 +217,4 @@ For another port/directory, use `npm run kit -- serve --port 4175 --data-dir "C:
 
 ## Contributing and project status
 
-See the [contributor guide](./CONTRIBUTING.md) for development, design, tests and the remediation work board. The [local evidence API guide](./docs/local-evidence-api.md) documents administrative comparison, external handoff and source/observation validation; these do not establish live qualification.
+See the [contributor guide](./CONTRIBUTING.md) for development, design, tests and the remediation work board. The [local evidence API guide](./docs/local-evidence-api.md) documents administrative comparison, scope reconciliation (snapshots, dispositions, sign-off), external handoff and source/observation validation; these do not establish live qualification.

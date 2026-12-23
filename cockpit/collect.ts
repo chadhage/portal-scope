@@ -4,9 +4,10 @@ import { ReadOnlyDataverseClient } from "../inventory/client.ts";
 import type { TokenSource } from "../inventory/client.ts";
 import { chooseDataModel, parseViewColumns } from "../inventory/index.ts";
 import { inspectWebApiSettings, isWebApiSetting, tableWebApiSetting } from "../inventory/settings.ts";
-import type { Inventory, Json, Table } from "../core/types.ts";
+import type { Inventory, InventoryCoverage, Json, Table } from "../core/types.ts";
 import type { ModelInfo, Target } from "./types.ts";
 import { columnSecurityCollectionOutcome } from "./security.ts";
+import type { DiscoverySnapshot } from "./scope-contract.ts";
 
 const entitySchema = z.object({ LogicalName: z.string(), EntitySetName: z.string(), PrimaryIdAttribute: z.string() });
 const apiTableSchema = entitySchema.extend({ IsActivity: z.boolean(), IsCustomEntity: z.boolean() });
@@ -21,7 +22,7 @@ function text(row: Record<string, unknown>, key: string): string {
 function displayName(row: Record<string, unknown>, key: string, record: string, errors: string[]): string {
   const value = row[key];
   if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
-    errors.push(`Missing display name '${key}' for ${record}; inventory is incomplete.`);
+    errors.push(`Missing display name '${key}' for ${record}; access metadata is incomplete.`);
     return `[Unnamed ${record}]`;
   }
   return text(row, key);
@@ -49,19 +50,51 @@ export function credentialFor(target: Pick<Target, "credential" | "tenantId">): 
   }
   return new AzureCliCredential(target.tenantId ? { tenantId: target.tenantId } : {});
 }
+export type DiscoveredSite = { id: string; name: string; dataModel: "standard" | "enhanced"; siteUrl?: string };
+export type DiscoveryModelOutcome = DiscoverySnapshot["modelsQueried"][number];
+export type DiscoveryResult = {
+  sites: DiscoveredSite[]; modelsQueried: DiscoveryModelOutcome[]; reasons: string[]; status: DiscoverySnapshot["status"];
+};
+const MODEL_ENTITY = [["standard", "adx_website"], ["enhanced", "mspp_website"]] as const;
+
+// "complete" requires both website models to be read with every page followed; this mirrors the persisted
+// snapshot contract. Every other outcome carries a reason naming the model that is missing or partial.
+export function summarizeDiscovery(models: readonly DiscoveryModelOutcome[]):
+Pick<DiscoveryResult, "status" | "reasons"> {
+  const reasons: string[] = [];
+  for (const [dataModel, entity] of MODEL_ENTITY) {
+    const model = models.find(row => row.dataModel === dataModel);
+    if (!model) reasons.push(`The ${dataModel} website model (${entity}) was not queried.`);
+    else if (model.status === "metadata-unavailable") {
+      reasons.push(`The ${dataModel} website model (${entity}) was not readable, so no ${dataModel} sites were discovered.`);
+    } else if (model.status === "failed") {
+      reasons.push(`Reading the ${dataModel} website model (${entity}) failed; its sites are missing from the list.`);
+    } else if (!model.paginationComplete) {
+      reasons.push(`The ${dataModel} website list (${entity}) was not read to the last page; it may be partial.`);
+    }
+  }
+  if (!models.some(model => model.status === "read")) {
+    return { status: "unknown", reasons: [...reasons, "No website model was read."] };
+  }
+  return { status: reasons.length ? "incomplete" : "complete", reasons };
+}
 export async function discoverSites(
   connection: Pick<Target, "orgUrl" | "credential" | "tenantId">,
   credential: TokenSource = credentialFor(connection),
   fetcher: typeof fetch = fetch,
-) {
+): Promise<DiscoveryResult> {
   const reader = new ReadOnlyDataverseClient(connection.orgUrl, credential, fetcher);
-  const sites: { id: string; name: string; dataModel: "standard" | "enhanced"; siteUrl?: string }[] = [];
-  let supportedModels = 0;
+  const sites: DiscoveredSite[] = [];
+  const modelsQueried: DiscoveryModelOutcome[] = [];
+  // Any denied, malformed or failed request throws, so a model that returns here was fully read.
   for (const [prefix, dataModel] of [["adx", "standard"], ["mspp", "enhanced"]] as const) {
     const metadata = await reader.get(`EntityDefinitions(LogicalName='${prefix}_website')?$select=EntitySetName,PrimaryIdAttribute`);
-    if (!metadata) continue;
-    supportedModels++;
+    if (!metadata) {
+      modelsQueried.push({ dataModel, status: "metadata-unavailable", recordsRead: 0, paginationComplete: false });
+      continue;
+    }
     const definition = z.object({ EntitySetName: z.string(), PrimaryIdAttribute: z.string() }).parse(metadata);
+    // ReadOnlyDataverseClient.list follows every @odata.nextLink and rejects on a denied, malformed or repeated page.
     const rows = await reader.list(definition.EntitySetName);
     for (const row of rows) {
       const domain = row[`${prefix}_primarydomainname`];
@@ -71,9 +104,12 @@ export async function discoverSites(
         ...(siteUrl ? { siteUrl } : {}),
       });
     }
+    modelsQueried.push({ dataModel, status: "read", recordsRead: rows.length, paginationComplete: true });
   }
-  if (!supportedModels) throw new Error("Website discovery is unavailable: neither website model has readable metadata.");
-  return { sites };
+  if (!modelsQueried.some(model => model.status === "read")) {
+    throw new Error("Website discovery is unavailable: neither website model has readable metadata.");
+  }
+  return { sites, modelsQueried, ...summarizeDiscovery(modelsQueried) };
 }
 export async function collect(target: Target, credential: TokenSource = credentialFor(target), fetcher: typeof fetch = fetch):
 Promise<{ inventory: Inventory; model: ModelInfo }> {
@@ -110,14 +146,22 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
       ...(typeof row["@odata.etag"] === "string" ? { etag: row["@odata.etag"] } : {}),
     };
   });
+  const configurationIssues = inspectWebApiSettings(settings).reasons;
+  const tableNames = new Set(settings.map(setting => tableWebApiSetting(setting.name)?.[1]?.toLowerCase()).filter((name): name is string => !!name));
+  const coverage: InventoryCoverage = {
+    siteSettings: { status: "complete", recordsRead: rows.length, relevantRecords: settings.length, paginationComplete: true },
+    tableMetadata: { status: "unknown", recordsRead: 0, expectedRecords: tableNames.size, paginationComplete: false },
+    accessMetadata: { status: "unknown", recordsRead: 0, paginationComplete: false },
+  };
   const inv: Inventory = {
     environment: target.environment, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId,
     dataModel, collectedAt: new Date().toISOString(), siteVersion: target.siteVersion ?? "",
     siteVersionEvidence: target.siteVersionEvidence ?? "Version not supplied; view-based configuration cannot be approved.",
-    settings, tables: [], roles: [], permissions: [], errors: inspectWebApiSettings(settings).reasons,
+    settings, tables: [], roles: [], permissions: [], configurationIssues,
+    coverage,
+    errors: [...configurationIssues],
   };
   inv.columnSecurity = columnSecurityCollectionOutcome({ outcome: "not-collected", collectedAt: inv.collectedAt });
-  const tableNames = new Set(settings.map(setting => tableWebApiSetting(setting.name)?.[1]?.toLowerCase()).filter((name): name is string => !!name));
   const definitions = new Map<string, z.infer<typeof apiTableSchema>>();
   for (const name of tableNames) {
     const row = await reader.get(`EntityDefinitions(LogicalName='${name}')?$select=LogicalName,EntitySetName,PrimaryIdAttribute,IsActivity,IsCustomEntity`);
@@ -159,10 +203,18 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
           id: text(view, "savedqueryid"), name: text(view, "name"), public: true, active: view.statecode === 0,
           columns: parseViewColumns(text(view, "layoutxml")),
         };
-      } else inv.errors.push(`Expected one public Power Pages Web API Columns view for ${name}; found ${views.length}.`);
+      } else {
+        const issue = `Expected one public Power Pages Web API Columns view for ${name}; found ${views.length}.`;
+        inv.errors.push(issue);
+        configurationIssues.push(issue);
+      }
     }
     inv.tables.push(table);
   }
+  coverage.tableMetadata = {
+    status: inv.tables.length === tableNames.size ? "complete" : "incomplete",
+    recordsRead: inv.tables.length, expectedRecords: tableNames.size, paginationComplete: true,
+  };
   const roleDefinition = await entity(`${prefix}_webrole`);
   const permissionDefinition = await entity(`${prefix}_entitypermission`);
   if (!roleDefinition || !permissionDefinition) throw new Error("Web-role or table-permission metadata is unavailable; live changes are blocked.");
@@ -197,5 +249,9 @@ Promise<{ inventory: Inventory; model: ModelInfo }> {
       attributes: attributes(row, prefix),
     });
   }
+  coverage.accessMetadata = {
+    status: inv.errors.some(error => error.startsWith("Missing display name ")) ? "incomplete" : "complete",
+    recordsRead: roleRows.length + permissionRows.length, paginationComplete: true,
+  };
   return { inventory: inv, model };
 }

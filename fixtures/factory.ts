@@ -39,6 +39,12 @@ export function inventory(environment: Environment = "uat"): Inventory {
       roleIds: [`${environment}-role`],
       attributes: { scope: 0, read: true, write: false, website: `${environment}-site-id` },
     }],
+    coverage: {
+      siteSettings: { status: "complete", recordsRead: 4, relevantRecords: 4, paginationComplete: true },
+      tableMetadata: { status: "complete", recordsRead: 2, expectedRecords: 2, paginationComplete: true },
+      accessMetadata: { status: "complete", recordsRead: 2, paginationComplete: true },
+    },
+    configurationIssues: [],
     errors: [],
   };
 }

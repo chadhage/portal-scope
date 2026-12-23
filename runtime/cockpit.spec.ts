@@ -311,7 +311,10 @@ test("registered-only denominators retain missing, failed and unsupported scope 
   await cockpit.store.saveTarget(first);
   await cockpit.store.saveTarget(missing);
   const live: Mission = { ...planned, mode: "live", status: "FAILED", target: first,
-    inventory: { ...planned.inventory!, columnSecurity: { contractVersion: 1, authorizationModel: "unknown",
+    inventory: { ...planned.inventory!, coverage: {
+      ...planned.inventory!.coverage!,
+      accessMetadata: { status: "incomplete", recordsRead: 2, paginationComplete: true },
+    }, configurationIssues: [], columnSecurity: { contractVersion: 1, authorizationModel: "unknown",
       status: "UNSUPPORTED", collectedAt: new Date().toISOString(), evidenceReferences: [], controls: [], reasons: ["Mock unsupported model"] } } };
   await cockpit.store.saveMission(live);
   await page.route(`**/api/missions/${live.id}`, route => route.fulfill({ json: live }));
@@ -327,6 +330,9 @@ test("registered-only denominators retain missing, failed and unsupported scope 
   await register.getByRole("button", { name: "Inspect latest evidence" }).click();
   await expect(register).toContainText("Unsupported column controls (known): 1/2; detail unknown: 1/2");
   await expect(register).toContainText("Column controls: UNSUPPORTED");
+  await expect(register).toContainText("Site settings: COMPLETE; 4 records read; 4 Web API settings; pagination complete");
+  await expect(register).toContainText("Settings diagnosis: VALID");
+  await expect(register).toContainText("Roles and permissions: INCOMPLETE; 2 records; pagination complete");
 });
 
 async function tabTo(page: Page, control: Locator): Promise<void> {

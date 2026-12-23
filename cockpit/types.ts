@@ -372,9 +372,28 @@ export const inventorySchema: z.ZodType<Inventory> = z.object({
   permissions: z.array(z.object({
     id: z.string(), name: z.string(), table: z.string(), roleIds: z.array(z.string()), attributes: z.record(z.string(), jsonSchema),
   })),
+  coverage: z.object({
+    siteSettings: z.object({
+      status: z.enum(["complete", "incomplete", "unknown"]), recordsRead: z.number().int().nonnegative(),
+      relevantRecords: z.number().int().nonnegative(), paginationComplete: z.boolean(),
+    }).strict(),
+    tableMetadata: z.object({
+      status: z.enum(["complete", "incomplete", "unknown"]), recordsRead: z.number().int().nonnegative(),
+      expectedRecords: z.number().int().nonnegative(), paginationComplete: z.boolean(),
+    }).strict(),
+    accessMetadata: z.object({
+      status: z.enum(["complete", "incomplete", "unknown"]), recordsRead: z.number().int().nonnegative(),
+      paginationComplete: z.boolean(),
+    }).strict(),
+  }).strict().optional(),
+  configurationIssues: z.array(z.string()).optional(),
   errors: z.array(z.string()),
   columnSecurity: columnSecuritySchema.optional(),
-}).transform(({ columnSecurity, ...row }) => ({ ...row, ...(columnSecurity !== undefined ? { columnSecurity } : {}) }));
+}).transform(({ columnSecurity, coverage, configurationIssues, ...row }) => ({
+  ...row, ...(columnSecurity !== undefined ? { columnSecurity } : {}),
+  ...(coverage !== undefined ? { coverage } : {}),
+  ...(configurationIssues !== undefined ? { configurationIssues } : {}),
+}));
 const callSchema: z.ZodType<CallSite> = z.object({
   id: z.string(), file: z.string(), line: z.number().int().positive(), sourceHash: z.string(),
   status: z.enum(["RESOLVED", "UNRESOLVED"]), method: z.enum(["GET", "POST", "PATCH", "DELETE"]).optional(),

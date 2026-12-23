@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { call, inventory, scan, setFields } from "../fixtures/factory.ts";
-import { makePlan, reviewCalls } from "../cockpit/plan.ts";
+import { makePlan, relevantSnapshotHash, reviewCalls } from "../cockpit/plan.ts";
 import type { Resolution, Target } from "../cockpit/types.ts";
 
 const target: Target = {
@@ -45,8 +45,8 @@ test("planning rejects missing, duplicate and unsupported no-caller wildcard set
 test("planning preserves each distinct inventory error in the blocking findings", () => {
   const inv = inventory();
   inv.errors = [
-    "Missing display name 'adx_name' for adx_entitypermission(permission-one); inventory is incomplete.",
-    "Missing display name 'adx_name' for adx_entitypermission(permission-two); inventory is incomplete.",
+    "Missing display name 'adx_name' for adx_entitypermission(permission-one); access metadata is incomplete.",
+    "Missing display name 'adx_name' for adx_entitypermission(permission-two); access metadata is incomplete.",
   ];
 
   const result = makePlan(target, inv, scan(), []);
@@ -55,6 +55,16 @@ test("planning preserves each distinct inventory error in the blocking findings"
     result.exceptions.filter(row => row.code === "INVENTORY_INCOMPLETE").map(row => row.message),
     inv.errors,
   );
+});
+
+test("plan snapshot binding includes collection coverage and configuration diagnosis", () => {
+  const inv = inventory();
+  const original = relevantSnapshotHash(inv, scan());
+  inv.coverage!.siteSettings.status = "incomplete";
+  assert.notEqual(relevantSnapshotHash(inv, scan()), original);
+  inv.coverage!.siteSettings.status = "complete";
+  inv.configurationIssues!.push("Malformed Web API setting name: Webapi//fields");
+  assert.notEqual(relevantSnapshotHash(inv, scan()), original);
 });
 
 test("source exclusions cannot hide explicit APIs or incomplete source coverage", () => {

@@ -212,6 +212,16 @@ G1 checks wildcard settings, inventory completeness, and eligible allow lists. G
 
 Workflow configuration is not a successful CI run. A release reviewer must inspect the **actual run for the exact revision**, all step exit codes and artifacts; failed/missing jobs remain failures/gaps. Local mock results are not live qualification, independent business-user usability, clean-machine installation evidence or a production approval. Inspect artifacts before sharing and do not add tenant credentials or live endpoints to these tests.
 
+### Mixed-configuration scenario regressions
+
+The default synthetic mission is deliberately a small happy-path exercise, not a representative live workload. The fabricated scenario cases in [cockpit.test.ts](./tests/cockpit.test.ts) exercise collection through the mission engine, empty-source scanning, blocking plans, persistence/reload, Guided mode suggestions, report generation and exported-evidence integrity verification:
+
+```powershell
+node --test --test-name-pattern="fabricated mixed-configuration|fabricated recovery" tests\cockpit.test.ts
+```
+
+The cases combine wildcard-present or explicit-only settings with many unnamed permission records, lookup response properties in fields settings, custom activity, duplicate/empty settings, missing metadata and unrecognized options. Identifiers, values and counts are fabricated; no private snapshot is loaded by the tests. Dataverse transport and runtime probes are mocked, so this is local collection-to-report integration coverage, not live tenant or browser-to-tenant qualification. The hypothetical recovery case supplies missing source and named metadata, simulates an external settings change, and must stop at `CONFIG_VERIFIED` with live sign-off still unknown. It is not evidence that these steps were performed on an actual workload. The browser suite separately exercises the empty-source Guided mode route.
+
 ## Recording TDD evidence
 
 The [TDD runner](./tools/tdd.mjs) records selected test runs. It does not collect live Power Pages evidence.
@@ -247,6 +257,8 @@ Without a Git repository and commit, the runner records a null commit and a warn
 - Keep fixtures synthetic. Do not replace `fixture_*` names, `.example.invalid` URLs, or fabricated credentials with real customer or site data.
 - Use generic examples. If an example needs a named organization, use Contoso.
 - Never commit credentials, tokens, authenticated browser state, or unsanitized inventory/evidence exports.
+- Keep original live-validation files in an approved private, non-synced local folder **outside every Git checkout**. Verify hashes before removing a working copy, restrict filesystem access, and retain a private manifest. Do not retain valuable evidence in `test-results/`: Playwright clears its output directory on each run. Use `--output <disposable-directory>` when an alternate output location is needed.
+- Inspect private evidence only with authorized local tooling; do not upload it to hosted tools or CI. Derive regression cases from general scenario categories, then author unrelated fabricated identifiers, values and counts. Do not copy records or perform simple identifier substitution and call the result synthetic.
 - [The ignore rules](./.gitignore) exclude private/generated evidence, dependencies, build output, local environment/configuration files, and runtime authentication/results. The narrow public exception is sanitized local remediation metadata in `evidence/remediation/{cards,activity,integration,board,purple,gold,yellow,cyan}.json`; never place tenant evidence or private state in those files. Do not force-add other ignored output as part of routine contributions.
 - Follow the [state/retention procedure](./docs/operator-runbook.md#private-state-retention-and-session-expiry): locking a tab is not credential revocation; reports and traces need sanitization and approved retention. No automatic expiry/cleanup or secure erase is promised.
 - If review evidence is needed, share only sanitized, relevant output through an approved channel and clearly identify synthetic versus live results.

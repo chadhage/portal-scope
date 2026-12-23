@@ -18,6 +18,7 @@ import { writeSetting } from "../cockpit/write.ts";
 import { makePlan, reviewCalls } from "../cockpit/plan.ts";
 import { downloadSource, readSource } from "../cockpit/source.ts";
 import { canonical } from "../core/types.ts";
+import { choose, guidedEvidence, initialState, suggest } from "../cockpit/ui/guided.ts";
 
 async function directory(t: { after(fn: () => Promise<void>): void }) {
   const root = await mkdtemp(resolve(".yellow-cockpit-test-"));
@@ -297,6 +298,8 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
     id: randomUUID(), name: row.name, value: index === 1 || (bothWildcard && index === 3) ? "*" : row.value, etag: 'W/"1"',
   }));
   const roleId = randomUUID();
+  const permissionNames: (string | null)[] = ["Synthetic read"];
+  const missingMetadata = new Set<string>();
   const writes: { id: string; value: string; etag: string | null }[] = [];
   let failSecond = false;
   let failReadBack = false;
@@ -315,6 +318,7 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
       return new Response(null, { status: 204 });
     }
     const name = /EntityDefinitions\(LogicalName='([^']+)'\)/.exec(path)?.[1];
+    if (name && missingMetadata.has(name)) return new Response(null, { status: 404 });
     if (name && path.includes("/Attributes")) return Response.json({ value: fixture.tables.find(table => table.logicalName === name)!.attributes.map(column => ({
       LogicalName: column, AttributeType: column === "fixture_ownerid" ? "Lookup" : "String",
     })) });
@@ -332,7 +336,8 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
       const set = sets[name];
       if (!set) return new Response(null, { status: 404 });
       return Response.json({ LogicalName: name, EntitySetName: set, PrimaryIdAttribute: `${name}id`,
-        IsActivity: false, IsCustomEntity: name.startsWith("fixture_") });
+        IsActivity: fixture.tables.some(table => table.logicalName === name && table.customActivity),
+        IsCustomEntity: name.startsWith("fixture_") });
     }
     if (path.startsWith("adx_websites(")) return Response.json({ adx_websiteid: target.siteId });
     if (path === "adx_sitesettings" && failReadBack) throw new Error("Fixture final read-back unavailable");
@@ -340,10 +345,11 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
       adx_sitesettingid: row.id, adx_name: row.name, adx_value: row.value, "@odata.etag": row.etag,
     })) });
     if (path === "adx_webroles") return Response.json({ value: [{ adx_webroleid: roleId, adx_name: roleName, adx_authenticatedusersrole: true }] });
-    if (path === "adx_entitypermissions") return Response.json({ value: [{
-      adx_entitypermissionid: "synthetic-permission", adx_name: "Synthetic read", adx_entityname: "fixture_order", adx_read: true,
+    if (path === "adx_entitypermissions") return Response.json({ value: permissionNames.map((name, index) => ({
+      adx_entitypermissionid: index ? `synthetic-permission-${index}` : "synthetic-permission",
+      adx_name: name, adx_entityname: "fixture_order", adx_read: true,
       adx_entitypermission_webrole: [{ adx_webroleid: roleId }],
-    }] });
+    })) });
     throw new Error(`Unhandled test transport request: ${url.href}`);
   };
   const store = new Store(join(root, "state")); await store.initialize(); await store.saveTarget(target);
@@ -351,9 +357,133 @@ async function liveFixture(t: { after(fn: () => Promise<void>): void }, bothWild
     fetcher, credential: { getToken: async () => ({ token: "synthetic-test-token" }) }, cacheRetryDelay,
   });
   return { engine, store, target, settings, writes, sourcePath, fixtureInventory: fixture,
+    permissionNames, missingMetadata,
     failSecond: () => { failSecond = true; }, failReadBack: () => { failReadBack = true; },
     driftSecurity: () => { roleName = "Changed reader"; } };
 }
+
+test("fabricated mixed-configuration scenarios retain collection-to-report gaps without claiming workload failure", async t => {
+  for (const scenario of ["wildcard", "explicit-only", "duplicate-empty-and-missing-metadata", "unrecognized-setting"] as const) {
+    await t.test(scenario, async t => {
+      const fixture = await liveFixture(t);
+      t.after(() => fixture.engine.shutdown());
+      await rm(join(fixture.sourcePath, "site.js"));
+      fixture.permissionNames.splice(0, fixture.permissionNames.length, ...Array<string | null>(128).fill(null));
+      fixture.fixtureInventory.tables[0]!.customActivity = true;
+      fixture.settings.find(row => row.name === "Webapi/fixture_order/fields")!.value =
+        "fixture_orderid,_fixture_ownerid_value,fixture_missing";
+      fixture.settings.find(row => row.name === "Webapi/fixture_person/fields")!.value =
+        scenario === "wildcard" ? "*" : "fixture_personid,fixture_missing";
+      fixture.settings.push({ id: randomUUID(), name: "Webapi/error/innererror", value: "false", etag: 'W/"1"' });
+      if (scenario === "duplicate-empty-and-missing-metadata") {
+        const fields = fixture.settings.find(row => row.name === "Webapi/fixture_person/fields")!;
+        fields.value = "";
+        fixture.settings.push({ ...fields, id: randomUUID() });
+        fixture.missingMetadata.add("fixture_person");
+      }
+      if (scenario === "unrecognized-setting") fixture.settings.push({
+        id: randomUUID(), name: "Webapi/fixture_order/fixture_unknownoption", value: "true", etag: 'W/"1"',
+      });
+
+      const created = await fixture.engine.create(fixture.target);
+      const blocked = await fixture.engine.wait(created.id);
+      assert.equal(blocked.status, "BLOCKED", blocked.error);
+      assert.ok(blocked.inventory && blocked.scan && blocked.plan);
+      assert.equal(blocked.inventory.permissions.length, 128);
+      assert.ok(blocked.inventory.permissions.every(row => row.name.startsWith("[Unnamed adx_entitypermission(")));
+      assert.equal(blocked.inventory.tables.some(table => table.logicalName === "error"), false);
+      assert.equal(blocked.inventory.columnSecurity?.status, "UNKNOWN");
+      assert.equal(blocked.scan.files.length, 0);
+      assert.equal(blocked.scan.calls.length, 0);
+      assert.equal(blocked.plan.changes.length, 0);
+      assert.equal(blocked.verification, undefined);
+      assert.deepEqual(blocked.applied, []);
+      assert.deepEqual(
+        blocked.plan.exceptions.filter(row => row.code === "INVENTORY_INCOMPLETE").map(row => row.message),
+        blocked.inventory.errors,
+      );
+      const codes = new Set(blocked.plan.exceptions.map(row => row.code));
+      for (const code of ["INVENTORY_INCOMPLETE", "EMPTY_SCAN", "CUSTOM_ACTIVITY_REVIEW", "INVALID_COLUMN"]) {
+        assert.ok(codes.has(code), code);
+      }
+      assert.equal(codes.has("WILDCARD"), scenario === "wildcard");
+      if (scenario === "duplicate-empty-and-missing-metadata") {
+        assert.ok(codes.has("DUPLICATE_SETTING") && codes.has("EMPTY_ALLOW_LIST"));
+        assert.ok(blocked.inventory.errors.some(error => error === "Table metadata not found: fixture_person"));
+      }
+      if (scenario === "unrecognized-setting") assert.ok(blocked.inventory.errors.some(error =>
+        error === "Malformed Web API setting name: Webapi/fixture_order/fixture_unknownoption"));
+
+      const evidence = guidedEvidence(blocked);
+      const wildcardAnswer = suggest("wildcard", evidence)?.choice;
+      assert.equal(wildcardAnswer, scenario === "wildcard" ? "yes" : "no");
+      assert.equal(suggest("callers", evidence)?.choice, "no");
+      if (wildcardAnswer === "no") assert.equal(choose(initialState(), wildcardAnswer).current, "not-affected");
+      const exported = evidenceFor(blocked);
+      const { integrity, ...content } = exported;
+      assert.equal(integrity.sha256, sha(JSON.stringify(content)));
+      assert.ok(exported.mission.exportEvidence?.missingDimensions.includes("runtime"));
+      const html = reportFor(blocked);
+      const guide = html.split("<section><h2>Decision guide</h2>")[1]!.split("</section>")[0]!;
+      for (const id of ["PT-01", "PT-02", "PT-03", "PT-04", "PT-05"]) assert.ok(guide.includes(id), id);
+      assert.equal(guide.includes("PT-00"), scenario === "wildcard");
+      assert.equal(guide.includes("PT-06"), scenario === "unrecognized-setting");
+      assert.match(guide, /128 recorded missing-display-name warning\(s\)/);
+      assert.match(guide, /Access metadata is incomplete, but the Web API settings collection completed separately/);
+      assert.match(guide, /No workload failure is established by missing source/);
+      assert.match(guide, /Missing names alone do not prove that permissions are broken/);
+      assert.match(guide, /1\. Staying as-is and doing nothing/);
+      assert.match(guide, /2\. Recommended action/);
+      assert.match(html, /Settings collection/);
+      assert.match(html, /Roles and permissions/);
+      assert.match(html, /No runtime checks recorded/);
+      assert.ok(html.includes(exported.integrity.sha256));
+      const report = join(fixture.store.directory, "fabricated-evidence.json");
+      await writeFile(report, JSON.stringify(exported));
+      const verified = await promisify(execFile)(process.execPath, ["cli.ts", "verify", report], { cwd: resolve(".") });
+      assert.match(verified.stdout, /"integrity": "verified"/);
+      const reloaded = await new Store(fixture.store.directory).mission(blocked.id);
+      assert.equal(reloaded?.status, "BLOCKED");
+      assert.deepEqual(reloaded?.plan?.exceptions, blocked.plan.exceptions);
+      await assert.rejects(fixture.engine.approve(blocked.id, blocked.plan.hash, true), /not ready/);
+      await assert.rejects(fixture.engine.verify(blocked.id), /complete, unblocked mission/);
+      assert.deepEqual(fixture.writes, []);
+    });
+  }
+});
+
+test("fabricated recovery recollects supplied evidence and never promotes read-back to live sign-off", async t => {
+  const fixture = await liveFixture(t);
+  t.after(() => fixture.engine.shutdown());
+  await rm(join(fixture.sourcePath, "site.js"));
+  fixture.permissionNames.splice(0, fixture.permissionNames.length, null);
+  const first = await fixture.engine.create(fixture.target);
+  const blocked = await fixture.engine.wait(first.id);
+  assert.equal(blocked.status, "BLOCKED");
+  assert.ok(blocked.plan?.exceptions.some(row => row.code === "NO_CALLER_EVIDENCE"));
+
+  await writeFile(join(fixture.sourcePath, "site.js"), syntheticSource);
+  fixture.permissionNames.splice(0, fixture.permissionNames.length, "Fabricated named permission");
+  const second = await fixture.engine.create(fixture.target);
+  const ready = await fixture.engine.wait(second.id);
+  assert.equal(ready.status, "READY", ready.error ?? JSON.stringify(ready.plan?.exceptions));
+  assert.ok(ready.plan);
+  assert.equal(ready.plan.changes.length, 1);
+  await assert.rejects(fixture.engine.approve(ready.id, ready.plan.hash, true), /Direct live updates are disabled/);
+  for (const change of ready.plan.changes) fixture.settings.find(row => row.id === change.settingId)!.value = change.after;
+  await fixture.engine.verifyExternal(ready.id, ready.plan.hash, true, "Hypothetical external change to fabricated inputs only.");
+  const reconciled = await fixture.engine.wait(ready.id);
+  assert.equal(reconciled.status, "CONFIG_VERIFIED");
+  assert.equal(reconciled.verification?.readBackPassed, true);
+  assert.equal(reconciled.verification?.complete, false);
+  assert.equal(reconciled.verification?.dimensions?.provenance.status, "UNKNOWN");
+  assert.equal(reconciled.verification?.dimensions?.columnSecurity.status, "UNKNOWN");
+  assert.equal(reconciled.verification?.dimensions?.runtime.status, "UNVERIFIED");
+  assert.equal(reconciled.verification?.dimensions?.signOff.status, "UNKNOWN");
+  assert.equal((await fixture.store.mission(blocked.id))?.status, "BLOCKED");
+  assert.match(reportFor(reconciled), /signOff: UNKNOWN/);
+  assert.deepEqual(fixture.writes, []);
+});
 
 test("live approval is disabled before any credentials or settings write", async t => {
   const fixture = await liveFixture(t);

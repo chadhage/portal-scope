@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ReadOnlyDataverseClient } from "../inventory/client.ts";
 import { inspectWebApiSettings } from "../inventory/settings.ts";
-import { collect, credentialFor, discoverSites } from "../cockpit/collect.ts";
+import { collect, credentialFor, discoverSites, summarizeDiscovery } from "../cockpit/collect.ts";
+import { DISCOVERY_SOURCE, SCOPE_CONTRACT_VERSION, discoverySnapshotSchema } from "../cockpit/scope-contract.ts";
 import { assessEnvironment } from "../cockpit/environment.ts";
 import { makePlan } from "../cockpit/plan.ts";
 import type { Target } from "../cockpit/types.ts";
@@ -28,8 +29,12 @@ function transport(handler: (url: URL) => Response | Promise<Response>): typeof 
 const definition = (name: string) => ({
   LogicalName: name, EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id`,
 });
+const asSnapshot = (result: Awaited<ReturnType<typeof discoverSites>>) => ({
+  contractVersion: SCOPE_CONTRACT_VERSION, id: "00000000-0000-4000-8000-000000000001", capturedAt: "2026-12-23T12:00:00.000Z",
+  orgUrl, environment: "uat", source: DISCOVERY_SOURCE, ...result,
+});
 
-test("malformed and non-fields wildcards are retained without inferring an enabled table", () => {
+test("field wildcards are separated from non-fields stars and ambiguous names", () => {
   const findings = inspectWebApiSettings([
     { id: "ordinary", name: "Site/Description", value: "*" },
     { id: "unscoped", name: "Webapi", value: "*" },
@@ -39,13 +44,26 @@ test("malformed and non-fields wildcards are retained without inferring an enabl
   assert.deepEqual(findings.reasons, [
     "Malformed Web API setting name: Webapi",
     "Invalid Web API enabled value: Webapi/fixture_order/enabled",
+    "Wildcard in unclassified Web API setting: Webapi",
     "Unexpected wildcard in non-fields setting: Webapi/fixture_order/enabled",
   ]);
   assert.deepEqual(findings.wildcards.map(row => [row.setting.id, row.table, row.enabled, row.nameStatus]), [
     ["unscoped", "(unknown)", "unknown", "malformed"],
-    ["enabled", "fixture_order", "unknown", "malformed"],
     ["fields", "fixture_order", "unknown", "valid"],
   ]);
+  assert.deepEqual(findings.wildcardIssues, ["Wildcard in unclassified Web API setting: Webapi"]);
+});
+
+test("known non-fields setting warnings do not create a field-wildcard ambiguity", () => {
+  const findings = inspectWebApiSettings([
+    { id: "inner-error", name: "Webapi/error/innererror", value: "true*" },
+    { id: "enabled", name: "Webapi/fixture_order/enabled", value: "*" },
+    { id: "view", name: "Webapi/fixture_order/usefieldsfromview", value: "*" },
+  ]);
+  assert.deepEqual(findings.wildcards, []);
+  assert.deepEqual(findings.wildcardIssues, []);
+  assert.ok(findings.reasons.some(reason => /Invalid Web API InnerError value/.test(reason)));
+  assert.equal(findings.reasons.filter(reason => /Unexpected wildcard in non-fields setting/.test(reason)).length, 3);
 });
 
 test("reader follows complete GET pagination and distinguishes absent records from denied access", async () => {
@@ -134,6 +152,85 @@ test("discovery reads paginated mixed models using injected mock transport only"
     ["adx-one", "standard"], ["adx-two", "standard"], ["mspp-one", "enhanced"], ["mspp-two", "enhanced"],
   ]);
   assert.equal(result.sites[0]!.siteUrl, "https://adx.example.invalid");
+  assert.deepEqual(result.modelsQueried, [
+    { dataModel: "standard", status: "read", recordsRead: 2, paginationComplete: true },
+    { dataModel: "enhanced", status: "read", recordsRead: 2, paginationComplete: true },
+  ]);
+  assert.equal(result.status, "complete");
+  assert.deepEqual(result.reasons, []);
+});
+
+test("discovery reports a model without readable metadata as incomplete instead of silently skipping it", async () => {
+  for (const [missing, present] of [["mspp", "adx"], ["adx", "mspp"]] as const) {
+    const fake = transport(url => {
+      const path = decodeURIComponent(url.pathname);
+      if (path.includes(`${missing}_website`)) return new Response(null, { status: 404 });
+      if (path.includes("EntityDefinitions")) return Response.json(definition(`${present}_website`));
+      return Response.json({ value: [{ [`${present}_websiteid`]: "one", [`${present}_name`]: "Synthetic" }] });
+    });
+    const result = await discoverSites(connection, credential, fake);
+    const dataModel = (prefix: string) => prefix === "mspp" ? "enhanced" : "standard";
+    assert.deepEqual(result.sites.map(site => site.dataModel), [dataModel(present)]);
+    assert.deepEqual(result.modelsQueried.find(model => model.dataModel === dataModel(missing)),
+      { dataModel: dataModel(missing), status: "metadata-unavailable", recordsRead: 0, paginationComplete: false });
+    assert.equal(result.status, "incomplete");
+    assert.equal(result.reasons.length, 1);
+    assert.match(result.reasons[0]!, new RegExp(`${missing}_website\\) was not readable`));
+    assert.ok(discoverySnapshotSchema.parse(asSnapshot(result)));
+  }
+});
+
+test("a metadata-unavailable discovery model means HTTP 404 only; any other status or empty body is a failure", async () => {
+  const lookup = (status: number, body: BodyInit | null = null) => transport(url => {
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("adx_website")) return new Response(body, { status });
+    if (path.includes("EntityDefinitions")) return Response.json(definition("mspp_website"));
+    return Response.json({ value: [] });
+  });
+  const absent = await discoverSites(connection, credential, lookup(404));
+  assert.equal(absent.modelsQueried.find(row => row.dataModel === "standard")!.status, "metadata-unavailable");
+  for (const [status, body] of [[403, null], [500, null], [204, null], [200, ""]] as const) {
+    await assert.rejects(discoverSites(connection, credential, lookup(status, body)), /Dataverse GET/, `HTTP ${status}`);
+  }
+});
+
+test("discovery results satisfy the persisted snapshot contract only when honestly labelled", async () => {
+  const both = await discoverSites(connection, credential, transport(url => {
+    const path = decodeURIComponent(url.pathname);
+    const metadata = /EntityDefinitions\(LogicalName='(adx|mspp)_website'\)/.exec(path);
+    if (metadata) return Response.json(definition(`${metadata[1]}_website`));
+    const prefix = path.includes("mspp_websites") ? "mspp" : "adx";
+    return Response.json({ value: [{ [`${prefix}_websiteid`]: `${prefix}-one`, [`${prefix}_name`]: "Synthetic" }] });
+  }));
+  assert.equal(both.status, "complete");
+  assert.equal(discoverySnapshotSchema.parse(asSnapshot(both)).status, "complete");
+  assert.equal(discoverySnapshotSchema.safeParse(asSnapshot({ ...both, modelsQueried: both.modelsQueried.slice(0, 1) })).success, false);
+});
+
+test("discovery status is complete only when both models are fully read, with a reason otherwise", () => {
+  const read = (dataModel: "standard" | "enhanced", paginationComplete = true) =>
+    ({ dataModel, status: "read" as const, recordsRead: 3, paginationComplete });
+  const unavailable = (dataModel: "standard" | "enhanced") =>
+    ({ dataModel, status: "metadata-unavailable" as const, recordsRead: 0, paginationComplete: false });
+  const failed = (dataModel: "standard" | "enhanced") =>
+    ({ dataModel, status: "failed" as const, recordsRead: 0, paginationComplete: false });
+  assert.deepEqual(summarizeDiscovery([read("standard"), read("enhanced")]), { status: "complete", reasons: [] });
+  const missing = summarizeDiscovery([read("standard"), unavailable("enhanced")]);
+  assert.equal(missing.status, "incomplete");
+  assert.match(missing.reasons.join(" "), /enhanced website model \(mspp_website\) was not readable/);
+  const partial = summarizeDiscovery([read("standard", false), read("enhanced")]);
+  assert.equal(partial.status, "incomplete");
+  assert.match(partial.reasons[0]!, /standard website list \(adx_website\) was not read to the last page/);
+  const failure = summarizeDiscovery([read("standard"), failed("enhanced")]);
+  assert.equal(failure.status, "incomplete");
+  assert.match(failure.reasons[0]!, /enhanced website model \(mspp_website\) failed/);
+  const notQueried = summarizeDiscovery([read("standard")]);
+  assert.equal(notQueried.status, "incomplete");
+  assert.match(notQueried.reasons[0]!, /enhanced website model \(mspp_website\) was not queried/);
+  const none = summarizeDiscovery([unavailable("standard"), unavailable("enhanced")]);
+  assert.equal(none.status, "unknown");
+  assert.ok(none.reasons.length > 0);
+  assert.equal(summarizeDiscovery([]).status, "unknown");
 });
 
 test("partial denied and unavailable discovery cannot become successful empty inventory", async () => {
@@ -155,7 +252,11 @@ test("partial denied and unavailable discovery cannot become successful empty in
     transport(() => new Response(null, { status: 404 }))), /neither website model/);
 });
 
-function collectionTransport(settings: Record<string, unknown>[], denySettingsPage = false): typeof fetch {
+function collectionTransport(
+  settings: Record<string, unknown>[], denySettingsPage = false,
+  access: { roles?: Record<string, unknown>[]; permissions?: Record<string, unknown>[] } = {},
+  paginateSettings = false,
+): typeof fetch {
   return transport(url => {
     const path = decodeURIComponent(url.pathname);
     if (path.includes("ManyToManyRelationships")) return Response.json({ value: [{
@@ -175,9 +276,17 @@ function collectionTransport(settings: Record<string, unknown>[], denySettingsPa
     if (path.includes(`adx_websites(${target.siteId})`)) return Response.json({ adx_websiteid: target.siteId });
     if (path.endsWith("adx_sitesettings")) {
       if (denySettingsPage && url.searchParams.has("$skiptoken")) return new Response(null, { status: 403 });
+      if (paginateSettings) {
+        const secondPage = url.searchParams.has("$skiptoken");
+        return Response.json({
+          value: secondPage ? settings.slice(1) : settings.slice(0, 1),
+          ...(!secondPage ? { "@odata.nextLink": "?$skiptoken=second" } : {}),
+        });
+      }
       return Response.json({ value: settings, ...(denySettingsPage ? { "@odata.nextLink": "?$skiptoken=denied" } : {}) });
     }
-    if (path.endsWith("adx_webroles") || path.endsWith("adx_entitypermissions")) return Response.json({ value: [] });
+    if (path.endsWith("adx_webroles")) return Response.json({ value: access.roles ?? [] });
+    if (path.endsWith("adx_entitypermissions")) return Response.json({ value: access.permissions ?? [] });
     throw new Error(`Unexpected mock request: ${path}`);
   });
 }
@@ -190,6 +299,48 @@ test("collection recognizes the global InnerError setting without requesting an 
   assert.deepEqual(inventory.settings.map(setting => setting.name), [row.adx_name]);
   const invalid = await collect(target, credential, collectionTransport([{ ...row, adx_value: "sometimes" }]));
   assert.match(invalid.inventory.errors.join(), /Invalid Web API InnerError value/);
+});
+
+test("settings collection coverage stays complete when access metadata has unnamed records", async () => {
+  const { inventory } = await collect(target, credential, collectionTransport([
+    { adx_sitesettingid: "site-name", adx_name: "Site/Name", adx_value: "Synthetic" },
+    { adx_sitesettingid: "site-description", adx_name: "Site/Description", adx_value: "Fixture only" },
+  ], false, {
+    roles: [{ adx_webroleid: "role-1", adx_name: null }],
+    permissions: [{
+      adx_entitypermissionid: "permission-1", adx_name: null, adx_entityname: "fixture_order",
+      roles: [{ adx_webroleid: "role-1" }],
+    }],
+  }));
+  assert.deepEqual(inventory.coverage, {
+    siteSettings: { status: "complete", recordsRead: 2, relevantRecords: 0, paginationComplete: true },
+    tableMetadata: { status: "complete", recordsRead: 0, expectedRecords: 0, paginationComplete: true },
+    accessMetadata: { status: "incomplete", recordsRead: 2, paginationComplete: true },
+  });
+  assert.deepEqual(inventory.configurationIssues, []);
+  assert.equal(inventory.errors.filter(error => error.startsWith("Missing display name ")).length, 2);
+
+  const result = assessEnvironment({
+    environment: target.environment, orgUrl,
+    discovery: { status: "complete", sites: [{ id: target.siteId, name: "Synthetic", dataModel: "standard" }] },
+    outcomes: [{ siteId: target.siteId, dataModel: "standard", status: "collected", inventory }],
+  });
+  assert.equal(result.sites[0]!.status, "incomplete");
+  assert.equal(result.sites[0]!.settingsCollectionStatus, "complete");
+  assert.equal(result.sites[0]!.accessMetadataStatus, "incomplete");
+  assert.equal(result.sites[0]!.wildcardStatus, "absent");
+});
+
+test("settings coverage records all pages before diagnosing wildcard absence", async () => {
+  const { inventory } = await collect(target, credential, collectionTransport([
+    { adx_sitesettingid: "site-name", adx_name: "Site/Name", adx_value: "Synthetic" },
+    { adx_sitesettingid: "inner-error", adx_name: "Webapi/error/innererror", adx_value: "false" },
+  ], false, {}, true));
+  assert.equal(inventory.coverage?.siteSettings.status, "complete");
+  assert.equal(inventory.coverage?.siteSettings.recordsRead, 2);
+  assert.equal(inventory.coverage?.siteSettings.relevantRecords, 1);
+  assert.equal(inventory.coverage?.siteSettings.paginationComplete, true);
+  assert.deepEqual(inventory.configurationIssues, []);
 });
 
 test("collection distinguishes custom activity metadata from inherited attribute names", async () => {
@@ -412,8 +563,8 @@ test("collector retains unnamed role and permission records as explicit incomple
       assert.equal(inventory.permissions[0]?.table, "account");
       assert.deepEqual(inventory.permissions[0]?.roleIds, ["role-1"]);
       assert.deepEqual(inventory.errors, [
-        `Missing display name '${prefix}_name' for ${prefix}_webrole(role-1); inventory is incomplete.`,
-        `Missing display name '${prefix}_name' for ${prefix}_entitypermission(permission-1); inventory is incomplete.`,
+        `Missing display name '${prefix}_name' for ${prefix}_webrole(role-1); access metadata is incomplete.`,
+        `Missing display name '${prefix}_name' for ${prefix}_entitypermission(permission-1); access metadata is incomplete.`,
       ]);
       const plan = makePlan(target, inventory, {
         sourceRoot: "SYNTHETIC", sourceHash: "a".repeat(64), files: [], calls: [], errors: [],

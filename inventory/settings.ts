@@ -7,14 +7,21 @@ export interface WildcardSetting {
   nameStatus: "valid" | "malformed";
 }
 
+export interface WebApiSettingsInspection {
+  wildcards: WildcardSetting[];
+  reasons: string[];
+  wildcardIssues: string[];
+}
+
 export const isWebApiSetting = (name: string): boolean => /^webapi(?:\/|$)/i.test(name.trim());
 export const tableWebApiSetting = (name: string): RegExpExecArray | null =>
   /^webapi\/([a-z][a-z0-9_]*)\/(fields|enabled|usefieldsfromview)$/i.exec(name);
 
-export function inspectWebApiSettings(settings: readonly Setting[]): { wildcards: WildcardSetting[]; reasons: string[] } {
+export function inspectWebApiSettings(settings: readonly Setting[]): WebApiSettingsInspection {
   const enabled = new Map<string, string[]>();
   const counts = new Map<string, number>();
   const reasons: string[] = [];
+  const wildcardIssues: string[] = [];
   for (const setting of settings) {
     if (!isWebApiSetting(setting.name)) continue;
     const name = setting.name.toLowerCase();
@@ -43,18 +50,28 @@ export function inspectWebApiSettings(settings: readonly Setting[]): { wildcards
   const wildcards = settings.flatMap((setting): WildcardSetting[] => {
     if (!isWebApiSetting(setting.name) || !setting.value.includes("*")) return [];
     const match = /^webapi\/([a-z][a-z0-9_]*)\/fields$/i.exec(setting.name);
-    const otherValid = /^webapi\/([a-z][a-z0-9_]*)\/(enabled|usefieldsfromview)$/i.test(setting.name);
-    if (otherValid) {
-      reasons.push(`Unexpected wildcard in non-fields setting: ${setting.name}`);
+    if (match) {
+      const table = match[1]!.toLowerCase();
+      const values = enabled.get(table);
+      const state = values?.length === 1 && values[0] === "true" ? "enabled" :
+        values?.length === 1 && values[0] === "false" ? "disabled" : "unknown";
+      return [{ table: match[1]!, setting: { ...setting }, enabled: state, nameStatus: "valid" }];
     }
-    const table = match?.[1] ?? setting.name.trim().split("/")[1] ?? "";
-    const values = match ? enabled.get(table.toLowerCase()) : undefined;
-    const state = values?.length === 1 && values[0] === "true" ? "enabled" :
-      values?.length === 1 && values[0] === "false" ? "disabled" : "unknown";
+
+    const otherValid = /^webapi\/([a-z][a-z0-9_]*)\/(enabled|usefieldsfromview)$/i.test(setting.name);
+    if (otherValid || setting.name.toLowerCase() === "webapi/error/innererror") {
+      reasons.push(`Unexpected wildcard in non-fields setting: ${setting.name}`);
+      return [];
+    }
+
+    const issue = `Wildcard in unclassified Web API setting: ${setting.name}`;
+    wildcardIssues.push(issue);
+    reasons.push(issue);
+    const table = setting.name.trim().split("/")[1] ?? "";
     return [{
-      table: table || "(unknown)", setting: { ...setting }, enabled: state,
-      nameStatus: match ? "valid" : "malformed",
+      table: table || "(unknown)", setting: { ...setting }, enabled: "unknown",
+      nameStatus: "malformed",
     }];
   });
-  return { wildcards, reasons };
+  return { wildcards, reasons, wildcardIssues };
 }

@@ -36,6 +36,10 @@ export function reportFor(input: Mission): string {
   const wildcardFields = wildcardFieldSettings(fields);
   const missingNames = inventory?.errors.filter(error => error.startsWith("Missing display name ")) ?? [];
   const malformedSettings = inventory?.errors.filter(error => error.startsWith("Malformed Web API setting name:")) ?? [];
+  const settingsCoverage = inventory?.coverage?.siteSettings;
+  const settingsCollectionComplete = !!settingsCoverage && settingsCoverage.status === "complete" &&
+    settingsCoverage.paginationComplete && settingsCoverage.recordsRead >= settingsCoverage.relevantRecords &&
+    settingsCoverage.relevantRecords === inventory?.settings.length;
   const decisions: Decision[] = [];
   if (wildcardFields.length) decisions.push({
     id: "PT-00", title: "Wildcard in recorded fields settings",
@@ -82,9 +86,11 @@ export function reportFor(input: Mission): string {
   if (missingNames.length) decisions.push({
     id: "PT-05", title: "Missing permission or role display names",
     evidence: `${missingNames.length} recorded missing-display-name warning(s); individual records are listed in collection warnings below.`,
-    impact: "The inventory is incomplete. Missing names alone do not prove that permissions are broken or that users can access data incorrectly.",
+    impact: settingsCollectionComplete ?
+      "Access metadata is incomplete, but the Web API settings collection completed separately. Missing names alone do not prove that permissions are broken or that users can access data incorrectly." :
+      "Access metadata is incomplete. This warning alone does not establish whether Web API settings collection is complete or whether permissions are broken.",
     doNothing: "The cause and completeness of the inventory remain unknown.",
-    recommended: "Inspect representative records and collection behavior with an administrator, address the cause, and recollect. Do not edit permissions merely to silence warnings.",
+    recommended: "Inspect the affected records by ID with an administrator, resolve the display-name issue if possible, and recollect. Do not edit permissions merely to silence warnings.",
     source: "https://learn.microsoft.com/en-us/power-pages/security/table-permissions",
   });
   if (malformedSettings.length) decisions.push({
@@ -217,6 +223,15 @@ ${rows([["Report generated (UTC)", checkedAt], ["Mission ID", mission.id], ["Rec
 <p class="notice">Recorded evidence is a point-in-time ${mission.mode === "synthetic" ? "synthetic simulation, not live workload evidence" : "snapshot of the selected site, not proof of current or production behavior"}.
 Collection and analysis do not themselves change the workload. Conditional impacts below are not claims that a failure or exposure occurred.</p>
 ${rows([["Recorded fields settings", inventory ? `${fields.length} collected; ${wildcardFields.length} contain an asterisk` : "Inventory not recorded"],
+  ["Settings collection", settingsCoverage ? `${settingsCoverage.status.toUpperCase()}; ${settingsCoverage.recordsRead} records read; ${settingsCoverage.relevantRecords} Web API settings; pagination ${settingsCoverage.paginationComplete ? "complete" : "incomplete"}` : "UNKNOWN — collection coverage not recorded"],
+  ["Settings diagnosis", inventory?.configurationIssues === undefined ? "UNKNOWN — legacy evidence" :
+    inventory.configurationIssues.length ? `${inventory.configurationIssues.length} configuration issue(s)` : "No recorded configuration issues"],
+  ["Table metadata", inventory?.coverage?.tableMetadata ?
+    `${inventory.coverage.tableMetadata.status.toUpperCase()}; ${inventory.coverage.tableMetadata.recordsRead}/${inventory.coverage.tableMetadata.expectedRecords} tables` :
+    "UNKNOWN — collection coverage not recorded"],
+  ["Roles and permissions", inventory?.coverage?.accessMetadata ?
+    `${inventory.coverage.accessMetadata.status.toUpperCase()}; ${inventory.coverage.accessMetadata.recordsRead} records; pagination ${inventory.coverage.accessMetadata.paginationComplete ? "complete" : "incomplete"}` :
+    "UNKNOWN — collection coverage not recorded"],
   ["Source files / API call sites", scan ? `${scan.files.length} / ${scan.calls.length}` : "Scan not recorded"],
   ["Proposed changes", plan ? plan.changes.length : "Plan not recorded"]])}
 <p>These counts describe collected inputs only; missing or inaccessible scope is not a clean verdict.

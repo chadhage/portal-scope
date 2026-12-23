@@ -41,6 +41,16 @@ export interface Permission {
   roleIds: string[];
   attributes: Record<string, Json>;
 }
+export interface CollectionCoverage {
+  status: "complete" | "incomplete" | "unknown";
+  recordsRead: number;
+  paginationComplete: boolean;
+}
+export interface InventoryCoverage {
+  siteSettings: CollectionCoverage & { relevantRecords: number };
+  tableMetadata: CollectionCoverage & { expectedRecords: number };
+  accessMetadata: CollectionCoverage;
+}
 export interface Inventory {
   environment: Environment;
   orgUrl: string;
@@ -55,6 +65,8 @@ export interface Inventory {
   roles: WebRole[];
   permissions: Permission[];
   columnSecurity?: ColumnSecuritySnapshot;
+  coverage?: InventoryCoverage;
+  configurationIssues?: string[];
   errors: string[];
 }
 export type ColumnUseKind = "select" | "filter" | "orderby" | "expand" | "payload" | "response";
