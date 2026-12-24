@@ -10,9 +10,10 @@ export class ApiError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
-export async function api<T>(path: string, schema: z.ZodType<T>, payload?: unknown): Promise<T> {
+export async function api<T>(path: string, schema: z.ZodType<T>, payload?: unknown,
+  method: "GET" | "POST" | "PUT" | "DELETE" = payload === undefined ? "GET" : "POST"): Promise<T> {
   const response = await fetch(`/api${path}`, {
-    method: payload === undefined ? "GET" : "POST",
+    method,
     headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}`, ...(payload !== undefined ? { "Content-Type": "application/json" } : {}) },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
     signal: AbortSignal.timeout(path === "/auth/login" || path === "/discovery-snapshots" ? 200000 : 90000),

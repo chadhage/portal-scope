@@ -120,7 +120,7 @@ Guided mode asks whether a wildcard is configured, whether requests are failing,
 - "Not affected" applies only to the site and environment checked.
 - Switching between modes keeps your answers for that page session. The mode and your answers are not saved across a reload. The [hosted pilot](./docs/hosted-pilot.md) UI has no Guided mode.
 
-Use **Connections & sessions** to check prerequisites. **Sign in to Azure CLI** uses a private local CLI profile by default; it does not change your environment. If you provide `AZURE_CONFIG_DIR`, that explicit profile is used instead.
+Use **Connections & sessions** to check prerequisites and manage registered targets. You can edit or delete a target only before any associated mission reaches **Review**; an active mission also temporarily blocks changes. Editing changes only the target configuration, not existing mission snapshots. Deleting permanently removes the target, its missions, role profiles and saved sessions, and journeys. PortalScope-owned source copies are removed only when no remaining record uses them; external source directories are never deleted. Incomplete mission history blocks target changes. **Sign in to Azure CLI** uses a private local CLI profile by default; it does not change your environment. If you provide `AZURE_CONFIG_DIR`, that explicit profile is used instead.
 
 `npm ci` installs [locked dependencies](./package-lock.json). For implementation tests and a programmatic synthetic audit, see the [contributor guide](./CONTRIBUTING.md#testing-changes).
 

@@ -11,7 +11,7 @@ import type { DiscoveryResult } from "../cockpit/collect.ts";
 import type { AdministrativeInventoryRecord } from "../cockpit/register.ts";
 import { SIGN_OFF_STATEMENT } from "../cockpit/scope-contract.ts";
 import { makePlan } from "../cockpit/plan.ts";
-import { journeySchema, summarize, targetInputSchema, type Mission, type Target } from "../cockpit/types.ts";
+import { journeySchema, summarize, targetInputSchema, targetUpdateInputSchema, type Mission, type Target } from "../cockpit/types.ts";
 import { assertUiCoverage, buildCoverageUi } from "./ui-coverage-harness.ts";
 
 // Run with: node --test runtime/ui-browser-coverage.test.ts
@@ -27,6 +27,17 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     sourceMode: "local", sourcePath: "C:\\fixture", credential: "azure-cli", monitorMinutes: 0,
     createdAt: "2026-01-01T00:00:00.000Z",
   };
+  const editableTarget: Target = {
+    ...target, id: "10000000-0000-4000-8000-000000000002", name: "Editable fixture",
+    siteId: "20000000-0000-4000-8000-000000000003", siteUrl: "https://editable.powerappsportals.com",
+    sourcePath: "C:\\fixture\\editable",
+  };
+  const lockedTarget: Target = {
+    ...target, id: "10000000-0000-4000-8000-000000000003", name: "Locked fixture",
+    siteId: "20000000-0000-4000-8000-000000000004", siteUrl: "https://locked.powerappsportals.com",
+    sourcePath: "C:\\fixture\\locked",
+  };
+  const targets: Target[] = [target];
   const administrativeSiteId = "20000000-0000-4000-8000-000000000002";
   const administrativeRecordId = "60000000-0000-4000-8000-000000000001";
   const missingAdministrativeSite = { id: administrativeSiteId, name: "Unregistered fixture site", dataModel: "enhanced" as const };
@@ -69,11 +80,12 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     status: "READY", phase: "approve", createdAt: target.createdAt, updatedAt: target.createdAt,
     inventory: inv, scan: scanned, plan, events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
   };
+  let targetLockMission: Mission | undefined;
   const profile = { id: "40000000-0000-4000-8000-000000000001", targetId: target.id,
     name: "Anonymous fixture", roleIds: [], anonymous: true, status: "ANONYMOUS" };
   let profiles: typeof profile[] = [];
   let journeys: unknown[] = [];
-  const requests: { path: string; body: unknown }[] = [];
+  const requests: { path: string; method: string; body: unknown }[] = [];
   const sourceImportId = "70000000-0000-4000-8000-000000000001";
   const sourceDirectory = await mkdtemp(resolve(".ui-connect-source-"));
   await writeFile(join(sourceDirectory, "site.js"), "fetch('/_api/contacts?$select=firstname');");
@@ -91,10 +103,10 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       const raw = Buffer.concat(chunks);
       const body: unknown = req.headers["content-type"] === "application/octet-stream"
         ? raw.toString("utf8") : raw.length ? JSON.parse(raw.toString("utf8")) : undefined;
-      requests.push({ path: url.pathname, body });
+      requests.push({ path: url.pathname, method: req.method ?? "GET", body });
       if (url.pathname === "/api/state") {
         if (rejectState) return reply(401, { error: "Expired test key" });
-        return reply(200, { targets: [target], missions: [summarize(mission)], profiles, journeys,
+        return reply(200, { targets, missions: [summarize(mission), ...(targetLockMission ? [summarize(targetLockMission)] : [])], profiles, journeys,
           capabilities: [{ name: "Fixture CLI", available: false, detail: "Not installed" }], historyDiagnostics });
       }
       if (url.pathname === "/api/discovery-snapshots") return reply(200, { records: [], notice: "Fixture only." });
@@ -110,6 +122,25 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       if (url.pathname === "/api/source-imports" && req.method === "POST") return reply(201, { id: sourceImportId });
       if (url.pathname === `/api/source-imports/${sourceImportId}` && req.method === "PUT") return reply(201, { uploaded: true });
       if (url.pathname === "/api/targets" && req.method === "POST") return reply(201, target);
+      const managedTarget = /^\/api\/targets\/([a-f0-9-]+)$/.exec(url.pathname);
+      if (managedTarget && req.method === "PUT") {
+        const index = targets.findIndex(item => item.id === managedTarget[1]);
+        if (index < 0) return reply(404, { error: "Target not found" });
+        const update = targetUpdateInputSchema.parse(body);
+        const existing = targets[index]!;
+        const updated: Target = { ...existing, ...update,
+          tenantId: update.tenantId ?? undefined, siteVersion: update.siteVersion ?? undefined,
+          siteVersionEvidence: update.siteVersionEvidence ?? undefined };
+        targets[index] = updated;
+        return reply(200, updated);
+      }
+      if (managedTarget && req.method === "DELETE") {
+        const index = targets.findIndex(item => item.id === managedTarget[1]);
+        if (index < 0) return reply(404, { error: "Target not found" });
+        targets.splice(index, 1);
+        return reply(200, { deleted: true, targetId: managedTarget[1], missionsDeleted: 0,
+          profilesDeleted: 0, journeysDeleted: 0, sourceCleanup: "retained" });
+      }
       if (url.pathname === "/api/missions" && req.method === "POST") {
         if (mission.status === "CANCELLED") mission = { ...mission, status: "READY", phase: "approve" };
         return reply(202, mission);
@@ -180,6 +211,34 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(page.getByText("1 registered targets")).toBeVisible();
     await page.getByRole("button", { name: "Toggle color theme" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    targets.push(editableTarget, lockedTarget);
+    targetLockMission = {
+      id: randomUUID(), target: lockedTarget, mode: "live", status: "READY", phase: "approve",
+      createdAt: lockedTarget.createdAt, updatedAt: lockedTarget.createdAt,
+      events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
+    };
+    await expect(page.getByText("3 registered targets")).toBeVisible();
+    await page.getByRole("navigation", { name: "Operations" }).getByRole("button", { name: "Connections & sessions" }).click();
+    const targetPanel = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Connected websites & read-only watch" }) });
+    const editableRow = targetPanel.locator("tr").filter({ hasText: editableTarget.name });
+    await editableRow.getByRole("button", { name: "Edit" }).click();
+    const editDialog = page.getByRole("dialog", { name: "Edit target" });
+    await editDialog.getByLabel("Target label").fill("Updated fixture");
+    await editDialog.getByRole("button", { name: "Save target" }).click();
+    await expect(editDialog).not.toBeVisible();
+    const updatedRow = targetPanel.locator("tr").filter({ hasText: "Updated fixture" });
+    await expect(updatedRow).toBeVisible();
+    const lockedRow = targetPanel.locator("tr").filter({ hasText: lockedTarget.name });
+    await expect(lockedRow.getByRole("button", { name: "Edit" })).toBeDisabled();
+    await expect(lockedRow.getByRole("button", { name: "Delete" })).toBeDisabled();
+    await updatedRow.getByRole("button", { name: "Delete" }).click();
+    const deleteDialog = page.getByRole("dialog", { name: "Delete target and associated data" });
+    await deleteDialog.getByRole("checkbox").check();
+    await deleteDialog.getByRole("button", { name: "Delete target", exact: true }).click();
+    await expect(deleteDialog).not.toBeVisible();
+    await expect(page.getByText("2 registered targets")).toBeVisible();
+    await page.getByRole("navigation", { name: "Operations" }).getByRole("button", { name: "Command center" }).click();
 
     await page.getByRole("button", { name: "Connect website", exact: true }).click();
     const connection = page.getByRole("dialog", { name: "Connect and analyze a website" });
@@ -258,7 +317,8 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(page.getByRole("alert")).toContainText("fixture-record.json");
     historyDiagnostics = [];
     await nav.getByRole("button", { name: "Connections & sessions" }).click();
-    await page.getByRole("button", { name: "Watch every 30 min" }).click();
+    const watchRow = targetPanel.locator("tr").filter({ hasText: target.name });
+    await watchRow.getByRole("button", { name: "Watch every 30 min" }).click();
     await expect(page.getByRole("button", { name: "Stop watch" })).toBeVisible();
     assert.deepEqual(requests.find(r => r.path.endsWith("/watch"))?.body, { minutes: 30 });
     await page.getByRole("button", { name: "Sign in to Azure CLI" }).click();
@@ -403,13 +463,13 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(firstQuestion).toBeVisible();
 
     await click("Change evidence");
-    await expect(page.getByText(/wildcard setting\(s\) flagged/)).toBeVisible();
+    await expect(page.getByText(/1 wildcard setting\(s\) flagged/)).toBeVisible();
     await click("Start the questions");
     await expect(page.getByText("Answering without PortalScope evidence.")).toBeVisible();
     await expect(reason).toHaveCount(0);
     await expect(page.locator(".choice.suggested")).toHaveCount(0);
     await click("Add evidence");
-    await click("Use latest run");
+    await page.locator(".guided-row").filter({ hasText: target.name }).getByRole("button", { name: "Use latest run" }).click();
     await expect(evidenceStrip).toContainText("Fixture website");
     mission = { ...mission, status: "COLLECTING" };
     await expect(page.getByText(/Collection is still running \(COLLECTING\)/)).toBeVisible();

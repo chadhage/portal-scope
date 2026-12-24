@@ -125,6 +125,21 @@ export const targetInputSchema = z.object({
 });
 export type TargetInput = z.infer<typeof targetInputSchema>;
 export type Target = Omit<TargetInput, "sourceImportId"> & { id: string; createdAt: string };
+export const targetUpdateInputSchema = z.object({
+  name: targetInputSchema.shape.name,
+  environment: targetInputSchema.shape.environment,
+  orgUrl: targetInputSchema.shape.orgUrl,
+  siteUrl: targetInputSchema.shape.siteUrl,
+  siteId: targetInputSchema.shape.siteId,
+  dataModel: targetInputSchema.shape.dataModel,
+  sourceMode: targetInputSchema.shape.sourceMode,
+  credential: targetInputSchema.shape.credential,
+  tenantId: targetInputSchema.shape.tenantId.nullable(),
+  siteVersion: targetInputSchema.shape.siteVersion.nullable(),
+  siteVersionEvidence: targetInputSchema.shape.siteVersionEvidence.nullable(),
+  sourceImportId: targetInputSchema.shape.sourceImportId,
+}).strict();
+export type TargetUpdateInput = z.infer<typeof targetUpdateInputSchema>;
 export const sitesSchema = z.object({
   sites: z.array(z.object({
     id: z.guid(), name: z.string(), dataModel: z.enum(["standard", "enhanced"]), siteUrl: z.string().url().optional(),
@@ -325,6 +340,13 @@ export function summarize(mission: Mission): MissionSummary {
     wildcards: mission.plan?.currentGates.flatMap(gate => gate.failures).filter(finding => finding.code === "WILDCARD").length ??
       mission.inventory?.settings.filter(setting => /\/fields$/i.test(setting.name) && setting.value.includes("*")).length ?? 0,
   };
+}
+export function missionReachedReview(mission: Pick<MissionSummary, "status" | "phase">): boolean {
+  return ["BLOCKED", "READY", "APPLYING", "VERIFYING", "VERIFIED", "CONFIG_VERIFIED"].includes(mission.status) ||
+    ["approve", "apply", "verify"].includes(mission.phase);
+}
+export function missionIsActive(mission: Pick<MissionSummary, "status">): boolean {
+  return ["QUEUED", "COLLECTING", "SCANNING", "PLANNING", "APPLYING", "VERIFYING"].includes(mission.status);
 }
 export function redact(message: string): string {
   return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]")

@@ -15,7 +15,7 @@ import type { DiscoveryResult } from "./collect.ts";
 import { Store, defaultDataDirectory } from "./store.ts";
 import {
   externalDeclarationInputSchema, handoffApprovalInputSchema, journeySchema, monitorSchema,
-  redact, resolutionSchema, summarize, targetInputSchema,
+  missionIsActive, missionReachedReview, redact, resolutionSchema, summarize, targetInputSchema, targetUpdateInputSchema,
 } from "./types.ts";
 import type { Capability, Target } from "./types.ts";
 import {
@@ -540,12 +540,58 @@ export async function startCockpit(options: ServerOptions) {
             return json(response, 201, row);
           });
         }
+        const managedTarget = /^\/api\/targets\/([a-f0-9-]+)$/.exec(path);
+        if (managedTarget && (request.method === "PUT" || request.method === "DELETE")) {
+          const id = uuid.parse(managedTarget[1]!);
+          return engine.withTargetMutation(id, () => exclusive(async () => {
+            const existing = await target(id);
+            const missions = await store.missions();
+            if (store.historyDiagnostics().length) {
+              throw new OperationError("Mission history is incomplete; inspect damaged records before editing or deleting a target.", 409);
+            }
+            const targetMissions = missions.filter(row => row.target.id === id);
+            if (targetMissions.some(missionReachedReview)) {
+              throw new OperationError("This target is locked because a mission has reached the Review step.", 409);
+            }
+            if (targetMissions.some(missionIsActive)) {
+              throw new OperationError("Wait for the target's active mission to finish before editing or deleting it.", 409);
+            }
+            if (request.method === "PUT") {
+              const update = targetUpdateInputSchema.parse(await body(request));
+              const { sourceImportId, ...fields } = update;
+              if (sourceImportId && !sourceImports.get(sourceImportId)?.paths.size) {
+                throw new OperationError("Select and upload a non-empty replacement source directory.", 422);
+              }
+              const { id: _id, createdAt: _createdAt, ...existingInput } = existing;
+              const input = targetInputSchema.parse({
+                ...existingInput,
+                ...fields,
+                tenantId: fields.tenantId ?? undefined,
+                siteVersion: fields.siteVersion ?? undefined,
+                siteVersionEvidence: fields.siteVersionEvidence ?? undefined,
+                sourcePath: sourceImportId ? store.sourcePath(sourceImportId) : existing.sourcePath,
+                monitorMinutes: existing.monitorMinutes,
+              });
+              const row = { ...input, id: existing.id, createdAt: existing.createdAt };
+              if (!await store.updateTarget(row)) throw new OperationError("Target not found.", 404);
+              if (sourceImportId) sourceImports.delete(sourceImportId);
+              return json(response, 200, row);
+            }
+            const deleted = await store.deleteTarget(id);
+            if (!deleted) throw new OperationError("Target not found.", 404);
+            return json(response, 200, {
+              deleted: true, targetId: id, missionsDeleted: deleted.missionsDeleted,
+              profilesDeleted: deleted.profilesDeleted, journeysDeleted: deleted.journeysDeleted,
+              sourceCleanup: deleted.sourceCleanup,
+            });
+          }));
+        }
         const watchTarget = /^\/api\/targets\/([a-f0-9-]+)\/watch$/.exec(path);
         if (watchTarget && request.method === "POST") {
           const row = await target(watchTarget[1]!);
           const input = z.object({ minutes: monitorSchema }).strict().parse(await body(request));
           row.monitorMinutes = input.minutes;
-          await store.saveTarget(row);
+          if (!await store.updateTarget(row)) throw new OperationError("Target not found.", 404);
           return json(response, 200, row);
         }
         if (path === "/api/missions" && request.method === "POST") {
@@ -617,29 +663,40 @@ export async function startCockpit(options: ServerOptions) {
         }
         match = /^\/api\/targets\/([a-f0-9-]+)\/profiles$/.exec(path);
         if (match && request.method === "POST") {
-          const row = await target(match[1]!);
-          const input = z.object({ name: z.string().trim().min(1).max(80), roleIds: z.array(uuid).default([]),
-            anonymous: z.boolean().default(false), storageState: z.unknown().optional() }).strict().parse(await body(request));
-          const profile = input.storageState !== undefined ? await engine.runtime.importState(row, input.name, input.roleIds, input.storageState) :
-            await engine.runtime.capture(row, input.name, input.roleIds, input.anonymous);
-          return json(response, 201, profile);
+          const targetId = uuid.parse(match[1]!);
+          return engine.withTargetMutation(targetId, async () => {
+            const row = await target(targetId);
+            const input = z.object({ name: z.string().trim().min(1).max(80), roleIds: z.array(uuid).default([]),
+              anonymous: z.boolean().default(false), storageState: z.unknown().optional() }).strict().parse(await body(request));
+            const profile = input.storageState !== undefined ? await engine.runtime.importState(row, input.name, input.roleIds, input.storageState) :
+              await engine.runtime.capture(row, input.name, input.roleIds, input.anonymous);
+            return json(response, 201, profile);
+          });
         }
         match = /^\/api\/profiles\/([a-f0-9-]+)\/finish$/.exec(path);
         if (match && request.method === "POST") {
-          const input = z.object({ confirmed: z.literal(true), cancel: z.boolean().default(false) }).strict().parse(await body(request));
-          return json(response, 200, await engine.runtime.finish(uuid.parse(match[1]), input.cancel));
+          const profileId = uuid.parse(match[1]!);
+          const profile = (await store.profiles()).find(row => row.id === profileId);
+          if (!profile) throw new OperationError("Profile not found.", 404);
+          return engine.withTargetMutation(profile.targetId, async () => {
+            const input = z.object({ confirmed: z.literal(true), cancel: z.boolean().default(false) }).strict().parse(await body(request));
+            return json(response, 200, await engine.runtime.finish(profileId, input.cancel));
+          });
         }
         match = /^\/api\/targets\/([a-f0-9-]+)\/journeys$/.exec(path);
         if (match && request.method === "POST") {
-          const row = await target(match[1]!);
-          const input = journeySchema.parse(await body(request));
-          if (!(await store.profiles()).some(profile => profile.id === input.profileId && profile.targetId === row.id)) throw new OperationError("Select a profile belonging to this target.", 422);
-          if (row.environment === "prod" && input.steps.some(step => ["click", "fill"].includes(step.action))) throw new OperationError("Production journeys allow navigation/assertions only.", 422);
-          if (input.steps.some(step => step.action === "fill" && /password|secret|token/i.test(step.selector))) throw new OperationError("Do not store login credentials in journeys; use private browser sessions.", 422);
-          if (!input.steps.some(step => ["visible", "text"].includes(step.action))) throw new OperationError("A journey needs a visible/text assertion.", 422);
-          const journey = { ...input, id: input.id ?? randomUUID(), targetId: row.id };
-          await store.saveJourney(journey);
-          return json(response, 201, journey);
+          const targetId = uuid.parse(match[1]!);
+          return engine.withTargetMutation(targetId, async () => {
+            const row = await target(targetId);
+            const input = journeySchema.parse(await body(request));
+            if (!(await store.profiles()).some(profile => profile.id === input.profileId && profile.targetId === row.id)) throw new OperationError("Select a profile belonging to this target.", 422);
+            if (row.environment === "prod" && input.steps.some(step => ["click", "fill"].includes(step.action))) throw new OperationError("Production journeys allow navigation/assertions only.", 422);
+            if (input.steps.some(step => step.action === "fill" && /password|secret|token/i.test(step.selector))) throw new OperationError("Do not store login credentials in journeys; use private browser sessions.", 422);
+            if (!input.steps.some(step => ["visible", "text"].includes(step.action))) throw new OperationError("A journey needs a visible/text assertion.", 422);
+            const journey = { ...input, id: input.id ?? randomUUID(), targetId: row.id };
+            await store.saveJourney(journey);
+            return json(response, 201, journey);
+          });
         }
         throw new OperationError("API operation not found.", 404);
       }

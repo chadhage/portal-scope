@@ -24,12 +24,19 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const get = (path: string, extra: Record<string, string> = {}) => fetch(cockpit.origin + path, { headers: { ...headers, ...extra } });
   const post = (path: string, value: unknown, extra: Record<string, string> = {}) =>
     fetch(cockpit.origin + path, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(value) });
-  return { cockpit, directory, headers, get, post };
+  const put = (path: string, value: unknown) =>
+    fetch(cockpit.origin + path, { method: "PUT", headers, body: JSON.stringify(value) });
+  const del = (path: string) => fetch(cockpit.origin + path, { method: "DELETE", headers });
+  return { cockpit, directory, headers, get, post, put, del };
 }
 
 const targetInput = (environment: "uat" | "prod" = "uat") => ({
   name: "API fixture", environment, orgUrl: "https://fixture.crm.dynamics.com",
   siteUrl: "https://fixture.powerappsportals.com", siteId: randomUUID(),
+});
+const storedMission = (target: Target, status: Mission["status"], phase: Mission["phase"]): Mission => ({
+  id: randomUUID(), mode: "live", target, status, phase, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
 });
 
 test("HTTP boundaries enforce host, key, origin, JSON and route validation", async t => {
@@ -90,6 +97,85 @@ test("local source directory uploads are bounded, path-safe, and attached to the
   assert.equal((await fetch(`${cockpit.origin}/api/source-imports/${id}`, {
     method: "DELETE", headers,
   })).status, 404);
+});
+
+test("targets can be edited before Review and become immutable when a mission reaches Review", async t => {
+  const { cockpit, post, put, del } = await fixture(t);
+  const created = await post("/api/targets", { ...targetInput(), sourceMode: "download", monitorMinutes: 30 });
+  assert.equal(created.status, 201);
+  const original = await created.json() as Target;
+  const earlyFailure = storedMission(original, "FAILED", "scan");
+  await cockpit.store.saveMission(earlyFailure);
+
+  const update = {
+    name: "Updated target", environment: "uat", orgUrl: original.orgUrl,
+    siteUrl: "https://updated.powerappsportals.com", siteId: randomUUID(), dataModel: "enhanced",
+    sourceMode: "download", credential: "default", tenantId: null, siteVersion: null, siteVersionEvidence: null,
+  };
+  const updatedResponse = await put(`/api/targets/${original.id}`, update);
+  assert.equal(updatedResponse.status, 200);
+  const updated = await updatedResponse.json() as Target;
+  assert.equal(updated.id, original.id);
+  assert.equal(updated.createdAt, original.createdAt);
+  assert.equal(updated.monitorMinutes, 30);
+  assert.equal(updated.name, update.name);
+  assert.equal((await cockpit.store.mission(earlyFailure.id))?.target.name, original.name, "past mission snapshots stay unchanged");
+
+  await cockpit.store.saveMission(storedMission(updated, "READY", "approve"));
+  assert.equal((await put(`/api/targets/${updated.id}`, update)).status, 409);
+  assert.equal((await del(`/api/targets/${updated.id}`)).status, 409);
+  assert.equal((await cockpit.store.targets()).some(row => row.id === updated.id), true);
+});
+
+test("deleting an eligible target cascades missions, profiles, sessions, journeys, and owned source", async t => {
+  const { cockpit, post, del, directory } = await fixture(t);
+  const sourceImport = await post("/api/source-imports", {});
+  const { id: importId } = await sourceImport.json() as { id: string };
+  const upload = await fetch(`${cockpit.origin}/api/source-imports/${importId}?path=site.js`, {
+    method: "PUT", headers: { Authorization: `Bearer ${cockpit.accessKey}`, "Content-Type": "application/octet-stream" },
+    body: "fetch('/_api/contacts?$select=firstname');",
+  });
+  assert.equal(upload.status, 201);
+  const created = await post("/api/targets", { ...targetInput(), sourceMode: "local", sourceImportId: importId });
+  const target = await created.json() as Target;
+  const ownedSource = target.sourcePath!;
+
+  const externalSource = join(directory, "external-source");
+  await mkdir(externalSource);
+  await writeFile(join(externalSource, "site.js"), "external source");
+  const otherCreated = await post("/api/targets", {
+    ...targetInput(), name: "Other target", siteId: randomUUID(), sourceMode: "local", sourcePath: externalSource,
+  });
+  const otherTarget = await otherCreated.json() as Target;
+  const deletedMission = storedMission(target, "FAILED", "scan");
+  const keptMission = storedMission(otherTarget, "FAILED", "scan");
+  await cockpit.store.saveMission(deletedMission);
+  await cockpit.store.saveMission(keptMission);
+  const profile = { id: randomUUID(), targetId: target.id, name: "Anonymous", roleIds: [], anonymous: true, status: "ANONYMOUS" as const };
+  await cockpit.store.saveProfile(profile);
+  await writeFile(cockpit.store.sessionPath(profile.id), JSON.stringify({ cookies: [], origins: [] }));
+  await cockpit.store.saveJourney({
+    id: randomUUID(), targetId: target.id, name: "Example journey", profileId: profile.id,
+    isolatedNonproductionData: false, steps: [{ action: "visible", selector: "#main" }],
+  });
+
+  const response = await del(`/api/targets/${target.id}`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    deleted: true, targetId: target.id, missionsDeleted: 1, profilesDeleted: 1, journeysDeleted: 1,
+    sourceCleanup: "deleted",
+  });
+  assert.deepEqual((await cockpit.store.targets()).map(row => row.id), [otherTarget.id]);
+  assert.deepEqual((await cockpit.store.missions()).map(row => row.id), [keptMission.id]);
+  assert.equal((await cockpit.store.profiles()).length, 0);
+  assert.equal((await cockpit.store.journeys()).length, 0);
+  await assert.rejects(readFile(cockpit.store.sessionPath(profile.id)), { code: "ENOENT" });
+  await assert.rejects(readFile(join(ownedSource, "site.js")), { code: "ENOENT" });
+
+  const externalDelete = await del(`/api/targets/${otherTarget.id}`);
+  assert.equal(externalDelete.status, 200);
+  assert.equal((await externalDelete.json() as { sourceCleanup: string }).sourceCleanup, "retained");
+  assert.equal(await readFile(join(externalSource, "site.js"), "utf8"), "external source");
 });
 
 test("target profiles and journeys enforce target ownership and production safety", async t => {

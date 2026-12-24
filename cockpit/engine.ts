@@ -30,6 +30,7 @@ export class Engine {
   readonly runtime: Runtime;
   private jobs = new Map<string, Promise<void>>();
   private targets = new Set<string>();
+  private targetMutations = new Set<string>();
   private controllers = new Map<string, AbortController>();
   private fetcher: typeof fetch;
   private credential: TokenSource | undefined;
@@ -78,9 +79,18 @@ export class Engine {
     mission.events.push({ at: mission.updatedAt, phase, level, message: redact(message) });
     await this.store.saveMission(mission);
   }
-  private schedule(mission: Mission, operation: () => Promise<void>): void {
-    if (this.targets.has(mission.target.id)) throw new OperationError("An operation is already active for this target.");
-    this.targets.add(mission.target.id);
+  async withTargetMutation<T>(targetId: string, operation: () => Promise<T>): Promise<T> {
+    if (this.targets.has(targetId) || this.targetMutations.has(targetId)) {
+      throw new OperationError("A mission or target update is already active for this target.", 409);
+    }
+    this.targetMutations.add(targetId);
+    try { return await operation(); } finally { this.targetMutations.delete(targetId); }
+  }
+  private schedule(mission: Mission, operation: () => Promise<void>, reservedTarget = false): void {
+    if (this.targetMutations.has(mission.target.id) || (this.targets.has(mission.target.id) && !reservedTarget)) {
+      throw new OperationError("An operation is already active for this target.");
+    }
+    if (!reservedTarget) this.targets.add(mission.target.id);
     this.controllers.set(mission.id, new AbortController());
     const job = operation().catch(async (error: unknown) => {
       const cancelled = error instanceof MissionCancelled || (this.controllers.get(mission.id)?.signal.aborted &&
@@ -116,13 +126,17 @@ export class Engine {
       orgUrl: "https://uat.example.invalid", siteUrl: "https://uat-site.example.invalid", siteId: "synthetic-site-id",
       dataModel: "standard", sourceMode: "local", credential: "azure-cli", monitorMinutes: 0, createdAt: now,
     };
-    if (this.targets.has(chosen.id)) throw new OperationError("An operation is already active for this target.");
+    if (this.targets.has(chosen.id) || this.targetMutations.has(chosen.id)) {
+      throw new OperationError("An operation is already active for this target.", 409);
+    }
     const mission: Mission = {
       id: randomUUID(), mode: target ? "live" : "synthetic", target: chosen, createdAt: now, updatedAt: now,
       status: "QUEUED", phase: "collect", events: [], resolutions: [], applied: [], warnings: [], gitCommit: null,
     };
-    await this.store.saveMission(mission);
-    this.schedule(mission, async () => {
+    this.targets.add(chosen.id);
+    try {
+      await this.store.saveMission(mission);
+      this.schedule(mission, async () => {
       mission.status = "COLLECTING";
       await this.event(mission, "collect", mission.mode === "synthetic" ? FIXTURE_NOTICE : "Reading the selected website, settings, metadata, web roles, and table permissions.");
       if (mission.mode === "synthetic") {
@@ -157,7 +171,11 @@ export class Engine {
       if (mission.plan && mission.plan.exceptions.length === 0 && mission.plan.changes.length === 0) {
         await this.verifyMission(mission, true);
       }
-    });
+      }, true);
+    } catch (error) {
+      this.targets.delete(chosen.id);
+      throw error;
+    }
     return mission;
   }
   cancel(id: string): void {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { journeyDtoSchema, missionSchema, profileSchema, targetInputSchema, targetSchema } from "./types.ts";
@@ -25,6 +25,14 @@ export interface HistoryDiagnostic {
   filename: string;
   code: "INVALID_JSON" | "INVALID_SCHEMA" | "ID_MISMATCH" | "MISSING_RECORD";
   message: string;
+}
+
+export interface TargetDeletionResult {
+  target: Target;
+  missionsDeleted: number;
+  profilesDeleted: number;
+  journeysDeleted: number;
+  sourceCleanup: "deleted" | "retained" | "failed" | "none";
 }
 
 class HistoryRecordError extends Error {
@@ -111,6 +119,131 @@ export class Store {
     // A failed save must reject its caller without poisoning the next queued save.
     this.targetWrite = operation.catch(() => {});
     await operation;
+  }
+  async updateTarget(target: Target): Promise<boolean> {
+    const operation = this.targetWrite.then(async () => {
+      const targets = await this.targets();
+      const index = targets.findIndex(row => row.id === target.id);
+      if (index < 0) return false;
+      targets[index] = target;
+      await this.write("targets.json", targets);
+      return true;
+    });
+    this.targetWrite = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+  async deleteTarget(targetId: string): Promise<TargetDeletionResult | undefined> {
+    const operation = this.targetWrite.then(async () => {
+      const targets = await this.targets();
+      const target = targets.find(row => row.id === targetId);
+      if (!target) return undefined;
+      const missions = await this.missions();
+      if (this.damagedHistory.length) throw new Error("Mission history is incomplete; inspect damaged records before deleting this target.");
+      const associatedMissions = missions.filter(row => row.target.id === targetId);
+      const remainingMissions = missions.filter(row => row.target.id !== targetId);
+      const profiles = await this.profiles();
+      const associatedProfiles = profiles.filter(row => row.targetId === targetId);
+      const journeys = await this.journeys();
+      const remainingTargets = targets.filter(row => row.id !== targetId);
+      const remainingProfiles = profiles.filter(row => row.targetId !== targetId);
+      const remainingJourneys = journeys.filter(row => row.targetId !== targetId);
+      const dataFiles = [
+        ...associatedMissions.map(row => join(this.directory, "missions", `${row.id}.json`)),
+        ...associatedProfiles.map(row => this.sessionPath(row.id)),
+      ];
+      const dataSnapshots = await Promise.all(dataFiles.map(async path => ({ path, contents: await this.readOptionalBytes(path) })));
+      const stateFiles = ["targets.json", "profiles.json", "journeys.json"].map(name => join(this.directory, name));
+      const stateSnapshots = await Promise.all(stateFiles.map(async path => ({ path, contents: await this.readOptionalBytes(path) })));
+      const removedFiles: typeof dataSnapshots = [];
+      const writtenState: typeof stateSnapshots = [];
+      try {
+        for (const snapshot of dataSnapshots) {
+          if (snapshot.contents === undefined) continue;
+          removedFiles.push(snapshot);
+          await rm(snapshot.path, { force: true });
+        }
+        await this.write("targets.json", remainingTargets);
+        writtenState.push(stateSnapshots[0]!);
+        await this.write("profiles.json", remainingProfiles);
+        writtenState.push(stateSnapshots[1]!);
+        await this.write("journeys.json", remainingJourneys);
+        writtenState.push(stateSnapshots[2]!);
+      } catch (error) {
+        const rollbackFailures: unknown[] = [];
+        for (const snapshot of removedFiles.reverse()) {
+          try { await this.restoreBytes(snapshot.path, snapshot.contents); }
+          catch (rollbackError) { rollbackFailures.push(rollbackError); }
+        }
+        for (const snapshot of writtenState.reverse()) {
+          try { await this.restoreBytes(snapshot.path, snapshot.contents); }
+          catch (rollbackError) { rollbackFailures.push(rollbackError); }
+        }
+        if (rollbackFailures.length) {
+          throw new AggregateError([error, ...rollbackFailures], "Target deletion failed and rollback was incomplete.");
+        }
+        throw error;
+      }
+      for (const row of associatedMissions) this.cache.delete(row.id);
+
+      const sourcePaths = new Set([target.sourcePath, ...associatedMissions.map(row => row.sourceDirectory)].filter(
+        (path): path is string => !!path,
+      ));
+      const references = [
+        ...remainingTargets.map(row => row.sourcePath),
+        ...remainingMissions.flatMap(row => [row.sourceDirectory, row.target.sourcePath]),
+      ].filter((path): path is string => !!path);
+      const pathKey = (path: string) => {
+        const normalized = resolve(path);
+        return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+      };
+      let sourceCleanup: TargetDeletionResult["sourceCleanup"] = sourcePaths.size ? "retained" : "none";
+      let cleanupFailed = false;
+      let sourceRetained = false;
+      for (const path of sourcePaths) {
+        const ownedPath = this.managedSourcePath(path);
+        if (!ownedPath || references.some(reference => pathKey(reference) === pathKey(ownedPath))) {
+          sourceRetained = true;
+          continue;
+        }
+        try {
+          await rm(ownedPath, { recursive: true, force: true });
+        } catch (error) {
+          cleanupFailed = true;
+          const errorCode = error instanceof Error && "code" in error ? String(error.code) : "unknown";
+          console.error(JSON.stringify({ operation: "target-delete-source-cleanup", targetId, errorCode }));
+        }
+      }
+      if (cleanupFailed) sourceCleanup = "failed";
+      else if (sourceRetained) sourceCleanup = "retained";
+      else if (sourcePaths.size) sourceCleanup = "deleted";
+      return { target, missionsDeleted: associatedMissions.length, profilesDeleted: associatedProfiles.length,
+        journeysDeleted: journeys.length - remainingJourneys.length, sourceCleanup };
+    });
+    this.targetWrite = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+  private managedSourcePath(path: string): string | undefined {
+    const sourceRoot = resolve(this.directory, "sources");
+    const absolute = resolve(path);
+    const child = relative(sourceRoot, absolute);
+    if (!child || child === ".." || child.startsWith(`..${sep}`) || child.includes(sep) ||
+        !z.string().uuid().safeParse(child).success) return undefined;
+    return absolute;
+  }
+  private async readOptionalBytes(path: string): Promise<Buffer | undefined> {
+    try { return await readFile(path); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+  private async restoreBytes(path: string, contents: Buffer | undefined): Promise<void> {
+    if (contents === undefined) {
+      await rm(path, { force: true });
+      return;
+    }
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, contents, { mode: 0o600 });
   }
   async administrativeInventories(): Promise<AdministrativeInventoryRecord[]> {
     const value = await this.read("administrative-inventories.json");

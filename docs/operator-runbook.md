@@ -33,6 +33,12 @@ Exact tenant security-role names, table privileges, field access, service-princi
 4. Administrative inventory intake, when available in the integrated backend, uses authenticated local `GET/POST /api/administrative-inventories`. Its version-1 input records `orgUrl`, `environment`, administrative `source`, ISO `capturedAt`, `evidenceReference`, and site entries. Accepted snapshots are operator-supplied declarations tagged `independentVerification: UNVERIFIED`; neither persistence nor a PAC/admin-center label independently authenticates the source. Keep authoritative reconciliation evidence separately. The registered-target panel does not itself reconcile this intake.
 5. In the integrated backend, authenticated local `POST /api/environment-assessments` with `{ "administrativeInventoryId": "<stored-snapshot-id>" }` persists an immutable comparison of that administrative declaration against latest registered-target missions from **all stored history**. `GET /api/environment-assessments` lists historical comparison snapshots. These are point-in-time comparisons, not fresh platform collection, and always have `authoritative: false`; they do not fabricate independent discovery or authenticate the supplied denominator. Review every difference and collect actual independent evidence separately. The UI register is distinct from this persisted comparison.
 
+## Target maintenance
+
+In **Connections & sessions**, edit or delete a target only before any associated mission has reached **Review**. A mission reaching `BLOCKED` or `READY` locks the target permanently for management; active missions also temporarily block changes. Incomplete mission history blocks edits and deletion rather than risking an incorrect unlock. Editing changes the target's current configuration only; existing mission snapshots remain unchanged.
+
+Deleting a target is permanent and cascades to its associated mission records, role profiles and saved browser sessions, and reusable journeys. PortalScope removes its own private source copies only when no retained target or mission still references them. It never deletes the external source directory selected by the operator. Deletion does not reverse any external configuration or deployment. Review the confirmation dialog and retain any required private evidence before proceeding.
+
 ## 3. Acquire and bind the actual source
 
 1. Confirm data model, site type/acquisition and authorization model independently. See the [matrix](./support-matrix.md); enhanced authorization preview does not follow from enhanced data model.

@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from "react";
 import { z } from "zod";
 import {
   inventorySchema as baseInventorySchema, journeyDtoSchema, journeySchema, missionSchema as baseMissionSchema, profileSchema, sitesSchema, stateSchema,
-  summarize, targetInputSchema, targetSchema,
+  missionIsActive, missionReachedReview, summarize, targetInputSchema, targetSchema, targetUpdateInputSchema,
 } from "../types.ts";
 import type { Mission, Phase, Target } from "../types.ts";
 import type { CallSite } from "../../core/types.ts";
@@ -25,6 +25,11 @@ const cockpitStateSchema = stateSchema.and(z.object({
   })),
 }));
 type CockpitState = z.infer<typeof cockpitStateSchema>;
+const targetDeletionSchema = z.object({
+  deleted: z.literal(true), targetId: z.string().uuid(), missionsDeleted: z.number().int().nonnegative(),
+  profilesDeleted: z.number().int().nonnegative(), journeysDeleted: z.number().int().nonnegative(),
+  sourceCleanup: z.enum(["deleted", "retained", "failed", "none"]),
+});
 
 declare const __PORTALSCOPE_BUILD__: string;
 
@@ -184,6 +189,10 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");
   const [targetModal, setTargetModal] = useState(false);
+  const [editingTarget, setEditingTarget] = useState<Target | null>(null);
+  const [targetFormVersion, setTargetFormVersion] = useState(0);
+  const [deletingTarget, setDeletingTarget] = useState<Target | null>(null);
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [approval, setApproval] = useState<Mission | null>(null);
   const [review, setReview] = useState<CallSite | null>(null);
   const [reviewKind, setReviewKind] = useState<"resolve" | "out-of-scope">("resolve");
@@ -202,12 +211,28 @@ export function App() {
   const [discoveredUrl, setDiscoveredUrl] = useState("");
   const [discoveredModel, setDiscoveredModel] = useState("auto");
   const [filter, setFilter] = useState("");
-  function openTarget() {
+  function openTarget(target?: Target) {
+    setEditingTarget(target ?? null);
+    setTargetFormVersion(version => version + 1);
     setSites([]); setDiscoveredId(""); setDiscoveredUrl(""); setDiscoveredModel("auto");
     setSourceMode("local");
     setSourceFiles([]); setSourceFolderName("");
+    if (target) {
+      setDiscoveredId(target.siteId);
+      setDiscoveredUrl(target.siteUrl);
+      setDiscoveredModel(target.dataModel);
+    }
     setTargetModal(true);
   }
+  function targetManagementLock(target: Target): string {
+    if (state?.historyDiagnostics.length) return "Mission history is incomplete; targets cannot be changed safely.";
+    const missions = state?.missions.filter(row => row.target.id === target.id) ?? [];
+    if (missions.some(missionReachedReview)) return "Locked: a mission has reached the Review step.";
+    if (missions.some(missionIsActive)) return "Wait for the active mission to finish before changing this target.";
+    return "";
+  }
+  const sourceSelectionRequired = sourceMode === "local" && !sourceFiles.length &&
+    (!editingTarget || editingTarget.sourceMode !== "local" || !editingTarget.sourcePath);
   function targetFieldsValid(): boolean {
     const form = targetFormRef.current;
     return !!form && Array.from(form.elements).every(control => {
@@ -399,7 +424,7 @@ export function App() {
       {state?.targets.slice(0, 5).map(target => <button key={target.id} className="target-item" onClick={() => void run("Launching", () => launch(target))}>
         <Icon name="link" size={14} /><span>{target.name}</span><Badge value={target.environment} /></button>)}
       {!state?.targets.length && <p className="small muted">No live target configured.</p>}
-      <button className="ghost small" onClick={openTarget}><Icon name="plus" size={14} />Connect a website</button>
+      <button className="ghost small" onClick={() => openTarget()}><Icon name="plus" size={14} />Connect a website</button>
     </section><div className="sidebar-bottom"><div className="small"><span className="local-dot" /> Local, loopback only</div>
       <p className="small muted">Live settings changes are manual only.<br />Synthetic approval is a simulation.</p>
     </div></aside>}<main><header className="topbar">{guided ? <Brand /> : <div className="breadcrumb"><span>Power Pages</span><span>/</span><span>Advanced mode</span><span>/</span><strong>{nav.find(item => item.id === tab)?.name}</strong></div>}
@@ -414,14 +439,14 @@ export function App() {
         onSelect={id => { setSelectedId(id); if (!id) setMission(null); }}
         onCollect={target => void run("Collecting evidence", () => launch(target))}
         onSynthetic={() => void run("Training", () => launch())}
-        onConnect={openTarget}
+        onConnect={() => openTarget()}
         onAdvanced={next => { setGuided(false); setTab(next); }} /></> : <>
       <div className="page-heading"><div><p className="eyebrow">Column access remediation</p><h1>{tab === "history" ? "Mission history" : tab === "setup" ? "Connections & sessions" :
         tab === "scope" ? "Scope reconciliation" : mission ? mission.target.name : "Your operation, under control."}</h1>
         <p>{mission && !["history", "setup", "scope"].includes(tab) ? `Mission ${mission.id.slice(0, 8)} / ${mission.target.environment.toUpperCase()} / ${mission.mode === "synthetic" ? "isolated synthetic training" : "selected live website"}` :
           "Collect website-scoped evidence, review a proposed allow list, and assess the recorded verification scope."}</p></div>
         <div className="actions"><button disabled={!!busy} onClick={() => void run("Training", () => launch())}><Icon name="play" />Try synthetic mission</button>
-          <button className="primary" disabled={!!busy} onClick={openTarget}><Icon name="plus" />Connect website</button></div></div>
+          <button className="primary" disabled={!!busy} onClick={() => openTarget()}><Icon name="plus" />Connect website</button></div></div>
       {statusBanners}
       {mode && !["history", "setup", "scope"].includes(tab) && <div className="banner info"><Icon name="shield" /><div><strong>SYNTHETIC TRAINING / NOT LIVE EVIDENCE</strong>
         <p>This mission uses fabricated metadata and code. Applying its plan is a simulation and never changes a Power Pages environment.</p></div></div>}
@@ -447,16 +472,22 @@ export function App() {
           })}><Icon name="lock" />Sign in to Azure CLI</button><a href="https://learn.microsoft.com/power-platform/developer/cli/introduction" target="_blank" rel="noreferrer">Power Platform CLI setup</a></div>
           <p className="small muted">The cockpit uses a private Azure CLI profile by default. Browser sessions and mission data stay in your local user-data directory, outside Git.</p>
         </div></Panel>
-        <Panel title="Connected websites & read-only watch" subtitle="Optional scheduled analysis never approves changes or executes interactive write journeys. Pending reviews and failed runs pause the watch.">
+        <Panel title="Connected websites & read-only watch" subtitle="Targets can be edited or deleted only before any mission reaches Review. Optional scheduled analysis never approves changes or executes interactive write journeys.">
           <div className="table-wrap"><table><thead><tr><th>Target</th><th>Watch</th><th>Actions</th></tr></thead><tbody>
             {state?.targets.map(target => {
               const latest = state.missions.find(row => row.mode === "live" && row.target.id === target.id);
               const paused = latest && (["BLOCKED", "FAILED", "CANCELLED"].includes(latest.status) || (latest.status === "READY" && latest.changes > 0));
+              const managementLock = targetManagementLock(target);
               return <tr key={target.id}><td><strong>{target.name}</strong><Badge value={target.environment} /><p>{target.siteUrl}</p></td>
                 <td><Badge value={target.monitorMinutes ? paused ? "WATCH PAUSED" : `READ ONLY / ${target.monitorMinutes}M` : "WATCH OFF"} /></td>
                 <td><div className="actions"><button disabled={!!busy} onClick={() => void run("Launching analysis", () => launch(target))}>Analyze now</button>
                   <button disabled={!!busy} onClick={() => void run("Updating read-only watch", async () => { await api(`/targets/${target.id}/watch`, targetSchema, { minutes: target.monitorMinutes ? 0 : 30 }); })}>
-                    {target.monitorMinutes ? "Stop watch" : "Watch every 30 min"}</button></div></td></tr>;
+                    {target.monitorMinutes ? "Stop watch" : "Watch every 30 min"}</button>
+                  <button disabled={!!busy || !!managementLock} title={managementLock || undefined} onClick={() => openTarget(target)}>Edit</button>
+                  <button disabled={!!busy || !!managementLock} title={managementLock || undefined} onClick={() => {
+                    setDeleteConfirmed(false); setDeletingTarget(target);
+                  }}>Delete</button></div>
+                  {managementLock && <p className="small muted">{managementLock}</p>}</td></tr>;
             })}</tbody></table></div>
           {!state?.targets.length && <div className="empty">Connect a website to enable optional read-only monitoring.</div>}
         </Panel>
@@ -481,7 +512,7 @@ export function App() {
         <section className="panel hero"><div><p className="eyebrow">One cockpit. One reviewed batch.</p><h2>From wildcard to a proposed allow list.</h2>
           <p>Collect metadata and trace API column use, then inspect the proposed delta and its source evidence. Live changes must be handled manually; approval here is synthetic only.</p>
           <div className="actions"><button className="primary" onClick={() => setGuided(true)}><Icon name="arrow" />Launch guided mode</button>
-            <button onClick={openTarget}><Icon name="link" />Connect your website</button>
+            <button onClick={() => openTarget()}><Icon name="link" />Connect your website</button>
             <button className="ghost" onClick={() => void run("Training", () => launch())}>Explore a synthetic run<Icon name="arrow" /></button></div></div>
           <div className="hero-workflow">{phases.filter(phase => ["collect", "plan", "approve", "verify"].includes(phase.id)).map((phase, index) =>
             <div className="mini-step" key={phase.id}><span>0{index + 1}</span><div><h3>{phase.name}</h3><small>{phase.detail}</small></div></div>)}</div></section>
@@ -621,8 +652,8 @@ export function App() {
     </>}
     </div></main>
 
-    <Modal open={targetModal} title="Connect and analyze a website" close={() => setTargetModal(false)}>
-      <form ref={targetFormRef} onInput={event => {
+    <Modal open={targetModal} title={editingTarget ? "Edit target" : "Connect and analyze a website"} close={() => setTargetModal(false)}>
+      <form key={targetFormVersion} ref={targetFormRef} onInput={event => {
         if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
         refreshTargetForm(value => value + 1);
       }} onChange={event => {
@@ -630,22 +661,41 @@ export function App() {
         refreshTargetForm(value => value + 1);
       }} onSubmit={(event: FormEvent<HTMLFormElement>) => {
         event.preventDefault(); const form = new FormData(event.currentTarget);
-        void run("Creating target and collecting live evidence", async () => {
-          if (!sourceFiles.length) throw new Error("Browse to a dedicated website source directory before connecting.");
-          const sourceImportId = await uploadSource(sourceFiles);
-          let targetCreated = false;
+        const targetBeingEdited = editingTarget;
+        void run(targetBeingEdited ? "Saving target" : "Creating target and collecting live evidence", async () => {
+          if (sourceSelectionRequired) throw new Error("Browse to a dedicated website source directory before saving.");
+          const sourceImportId = sourceFiles.length ? await uploadSource(sourceFiles) : undefined;
+          let sourceAttached = false;
           try {
-            const input = {
+            const fields = {
               name: get(form, "name"), environment: get(form, "environment"), orgUrl: get(form, "orgUrl"),
               siteUrl: get(form, "siteUrl"), siteId: get(form, "siteId"), dataModel: get(form, "dataModel"),
-              sourceMode, sourceImportId, credential: get(form, "credential"),
-              ...Object.fromEntries(["tenantId", "siteVersion", "siteVersionEvidence"].filter(key => get(form, key)).map(key => [key, get(form, key)])),
+              sourceMode, credential: get(form, "credential"),
             };
-            const target = await api("/targets", targetSchema, targetInputSchema.parse(input));
-            targetCreated = true;
-            await launch(target); setTargetModal(false);
+            if (targetBeingEdited) {
+              const update = targetUpdateInputSchema.parse({
+                ...fields,
+                tenantId: get(form, "tenantId") || null,
+                siteVersion: get(form, "siteVersion") || null,
+                siteVersionEvidence: get(form, "siteVersionEvidence") || null,
+                ...(sourceImportId ? { sourceImportId } : {}),
+              });
+              await api(`/targets/${targetBeingEdited.id}`, targetSchema, update, "PUT");
+              sourceAttached = true;
+              setTargetModal(false); setEditingTarget(null);
+            } else {
+              if (!sourceImportId) throw new Error("Browse to a dedicated website source directory before connecting.");
+              const input = targetInputSchema.parse({
+                ...fields, sourceImportId, monitorMinutes: 0,
+                ...(get(form, "tenantId") ? { tenantId: get(form, "tenantId") } : {}),
+                ...(get(form, "siteVersion") ? { siteVersion: get(form, "siteVersion"), siteVersionEvidence: get(form, "siteVersionEvidence") } : {}),
+              });
+              const target = await api("/targets", targetSchema, input);
+              sourceAttached = true;
+              await launch(target); setTargetModal(false);
+            }
           } catch (failure) {
-            if (!targetCreated) {
+            if (sourceImportId && !sourceAttached) {
               const cleanup = await fetch(`/api/source-imports/${sourceImportId}`, {
                 method: "DELETE", headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}` },
               });
@@ -656,12 +706,12 @@ export function App() {
             throw failure;
           }
         });
-      }}><div className="banner"><Icon name="lock" /><p>This starts read-only collection and planning. It never approves an environment change.</p></div>
-      <div className="form-grid"><Field name="name" title="Target label" required help="A memorable label, not a credential." />
-        <label className="field">Environment<select name="environment" defaultValue="uat">{["dev", "test", "uat", "preprod", "prod"].map(env => <option key={env}>{env}</option>)}</select></label>
-        <Field name="orgUrl" title="Dataverse organization URL" type="url" required full help="https://yourorg.crm.dynamics.com" />
-        <label className="field">Credential strategy<select name="credential" defaultValue="azure-cli"><option value="azure-cli">Private Azure CLI profile</option><option value="default">Configured default Azure credential</option></select></label>
-        <Field name="tenantId" title="Tenant ID (optional)" help="Use for an explicit Azure CLI tenant." />
+      }}><div className="banner"><Icon name="lock" /><p>{editingTarget ? "Editing updates this target only. Existing missions remain unchanged." : "This starts read-only collection and planning. It never approves an environment change."}</p></div>
+      <div className="form-grid"><Field name="name" title="Target label" required value={editingTarget?.name ?? ""} help="A memorable label, not a credential." />
+        <label className="field">Environment<select name="environment" defaultValue={editingTarget?.environment ?? "uat"}>{["dev", "test", "uat", "preprod", "prod"].map(env => <option key={env}>{env}</option>)}</select></label>
+        <Field name="orgUrl" title="Dataverse organization URL" type="url" required full value={editingTarget?.orgUrl ?? ""} help="https://yourorg.crm.dynamics.com" />
+        <label className="field">Credential strategy<select name="credential" defaultValue={editingTarget?.credential ?? "azure-cli"}><option value="azure-cli">Private Azure CLI profile</option><option value="default">Configured default Azure credential</option></select></label>
+        <Field name="tenantId" title="Tenant ID (optional)" value={editingTarget?.tenantId ?? ""} help="Use for an explicit Azure CLI tenant." />
         <div className="field full"><button type="button" disabled={!!busy} onClick={event => {
           const form = new FormData(event.currentTarget.form!);
           void run("Discovering website records", async () => {
@@ -683,7 +733,9 @@ export function App() {
           <option value="download" disabled>Automatic download unavailable</option><option value="local">Use an existing website source directory</option></select>
           <small>Acquire source separately using the appropriate traditional or SPA workflow; use original application source, not this audit kit.</small></label>
         {sourceMode === "local" && <div className="field full">Dedicated website source directory
-          <div className="actions"><input aria-label="Selected source directory" value={sourceFolderName} placeholder="No source directory selected" readOnly />
+          <div className="actions"><input aria-label="Selected source directory" value={sourceFiles.length ? sourceFolderName :
+            editingTarget?.sourceMode === "local" && editingTarget.sourcePath ? "Current source will be kept" : sourceFolderName}
+            placeholder="No source directory selected" readOnly />
             <button type="button" disabled={!!busy} onClick={() => sourcePickerRef.current?.click()}>Browse…</button></div>
           <input ref={element => {
             sourcePickerRef.current = element;
@@ -702,13 +754,39 @@ export function App() {
             event.currentTarget.value = "";
           }} />
           <small>{sourceFiles.length ? `${sourceFiles.length} source file(s) selected. Dependencies, hidden files, and tests are skipped.` :
-            sourceFolderName ? "The selected folder has no source files PortalScope can analyze." :
-              "Choose the locally acquired website source folder. The selected files are sent only to this loopback cockpit."}</small>
+            editingTarget?.sourceMode === "local" && editingTarget.sourcePath ? "The current source remains unless you select a replacement." :
+              sourceFolderName ? "The selected folder has no source files PortalScope can analyze." :
+                "Choose the locally acquired website source folder. The selected files are sent only to this loopback cockpit."}</small>
         </div>}
       </div><details><summary>Optional view-version evidence</summary><div className="form-grid">
-        <Field name="siteVersion" title="Site version" help="Only needed to approve UseFieldsFromView; e.g. 9.8.8.1." />
-        <Field name="siteVersionEvidence" title="Version evidence" help="Describe where this version was observed." />
-      </div></details><div className="form-footer"><button type="button" onClick={() => setTargetModal(false)}>Cancel</button><button className="primary" disabled={!!busy || !targetFieldsValid() || sourceFiles.length === 0 || sourceMode !== "local"}><Icon name="radar" />Connect & analyze</button></div></form>
+        <Field name="siteVersion" title="Site version" value={editingTarget?.siteVersion ?? ""} help="Only needed to approve UseFieldsFromView; e.g. 9.8.8.1." />
+        <Field name="siteVersionEvidence" title="Version evidence" value={editingTarget?.siteVersionEvidence ?? ""} help="Describe where this version was observed." />
+      </div></details><div className="form-footer"><button type="button" onClick={() => setTargetModal(false)}>Cancel</button><button className="primary"
+        disabled={!!busy || !targetFieldsValid() || sourceSelectionRequired || sourceMode !== "local" || (!!editingTarget && !!targetManagementLock(editingTarget))}>
+        <Icon name={editingTarget ? "settings" : "radar"} />{editingTarget ? "Save target" : "Connect & analyze"}</button></div></form>
+    </Modal>
+
+    <Modal open={!!deletingTarget} title="Delete target and associated data" close={() => {
+      setDeletingTarget(null); setDeleteConfirmed(false);
+    }}>
+      {deletingTarget && <form onSubmit={event => {
+        event.preventDefault();
+        const target = deletingTarget;
+        void run("Deleting target and associated data", async () => {
+          const result = await api(`/targets/${target.id}`, targetDeletionSchema, undefined, "DELETE");
+          setDeletingTarget(null); setDeleteConfirmed(false);
+          if (mission?.target.id === target.id) { setSelectedId(""); setMission(null); setTab("setup"); }
+          if (result.sourceCleanup === "failed") {
+            setError("The target and associated records were deleted, but PortalScope could not remove a private source copy. Review local cockpit storage.");
+          }
+        });
+      }}><p>This permanently removes <strong>{deletingTarget.name}</strong>, all associated missions, role profiles and saved sessions, and journeys. PortalScope-owned source is removed when no other retained record uses it. External source folders are never deleted.</p>
+        <label className="checkbox"><input type="checkbox" required checked={deleteConfirmed} onChange={event => setDeleteConfirmed(event.target.checked)} />
+          I understand this deletion cannot be undone.</label>
+        <div className="form-footer"><button type="button" onClick={() => {
+          setDeletingTarget(null); setDeleteConfirmed(false);
+        }}>Cancel</button><button className="primary" disabled={!!busy || !deleteConfirmed}>Delete target</button></div>
+      </form>}
     </Modal>
 
     <Modal open={approval?.mode === "synthetic"} title="Approve synthetic simulation" close={() => setApproval(null)}>
