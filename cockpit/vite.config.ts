@@ -22,7 +22,7 @@ export function calculateBuildId(projectRoot: string): string {
   const hash = createHash("sha256");
   for (const path of files.sort()) {
     let content = readFileSync(join(projectRoot, path));
-    if (/\.(?:ts|tsx|js|mjs|json|html|css|svg|md|cmd)$/i.test(path)) {
+    if (/\.(?:ts|tsx|js|mjs|json|html|css|svg|md|cmd|ps1)$/i.test(path)) {
       content = Buffer.from(content.toString("utf8").replace(/\r\n/g, "\n"));
     }
     hash.update(JSON.stringify([path, content.length])).update(content);

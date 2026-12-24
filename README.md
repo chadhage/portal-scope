@@ -107,6 +107,8 @@ A compact disclaimer remains visible below every tool screen and inside dialogs 
 
 The footer also shows a **Build** identifier. It is a fingerprint of the source and dependency manifest used when the UI was built: unchanged inputs produce the same identifier across rebuilds. Compare it with the identifier from a trusted current build; it does not check for updates automatically. After updating source, rebuild and restart the server, then refresh the page. The identifier describes the built UI's source snapshot, not a separately verified running backend.
 
+Text inputs, including the PowerShell bootstrap script, are normalized from CRLF to LF before fingerprinting so Windows checkout line endings do not change the identifier. Older builds missed PowerShell normalization and could show different identifiers for the same source. If two machines disagree, update both to the same revision containing this fix, stop each machine's own server with Ctrl+C, rerun the launcher, and refresh the browser. If they still disagree, compare the commit, local edits, dependency lockfile, and extra files under the build-input directories (`assets`, `audit`, `cockpit`, `core`, `fixtures`, `inventory`, `scanner`, `tools`). Matching identifiers are not proof of byte-identical compiled output or installed runtimes.
+
 `npm start` builds the frontend and starts the server at `http://127.0.0.1:4173`. Choose **Try synthetic mission** to run the real workflow against fabricated inputs without contacting an environment. Review its before/after plan, approve the simulation, and inspect verification and downloadable evidence.
 
 ### Guided mode and Advanced mode
