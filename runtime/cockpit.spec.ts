@@ -113,6 +113,27 @@ test("the browser cockpit approves and verifies a real synthetic engine run", as
   expect(errors).toEqual([]);
 });
 
+test("connect dialog keeps submission disabled until required fields and a source folder are selected", async ({ page }) => {
+  const sourceDirectory = await mkdtemp(resolve(".connect-source-ui-"));
+  try {
+    await writeFile(join(sourceDirectory, "site.js"), "fetch('/_api/contacts?$select=firstname');");
+    await page.goto(`${cockpit.origin}/#key=${cockpit.accessKey}`);
+    await page.getByRole("button", { name: "Connect website", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Connect and analyze a website" });
+    const submit = dialog.getByRole("button", { name: "Connect & analyze", exact: true });
+    await expect(submit).toBeDisabled();
+    await dialog.getByLabel("Target label").fill("Browser fixture");
+    await dialog.getByLabel("Dataverse organization URL").fill("https://fixture.crm.dynamics.com");
+    await dialog.getByLabel("Website ID").fill("20000000-0000-4000-8000-000000000001");
+    await dialog.getByLabel("Power Pages site URL").fill("https://fixture.powerappsportals.com");
+    await expect(submit).toBeDisabled();
+    await dialog.locator('input[webkitdirectory]').setInputFiles(sourceDirectory);
+    await expect(submit).toBeEnabled();
+  } finally {
+    await rm(sourceDirectory, { recursive: true, force: true });
+  }
+});
+
 test("the unlock screen follows the system theme and keeps manual changes when unlocking", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto(cockpit.origin);

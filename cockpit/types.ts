@@ -106,21 +106,25 @@ export const targetInputSchema = z.object({
   dataModel: z.enum(["auto", "standard", "enhanced"]).default("auto"),
   sourceMode: z.enum(["download", "local"]).default("download"),
   sourcePath: z.string().trim().max(1024).optional(),
+  sourceImportId: z.string().uuid().optional(),
   credential: z.enum(["azure-cli", "default"]).default("azure-cli"),
   tenantId: z.string().uuid().optional(),
   siteVersion: z.string().regex(/^\d+\.\d+\.\d+\.\d+$/).optional(),
   siteVersionEvidence: z.string().trim().min(1).max(1024).optional(),
   monitorMinutes: monitorSchema.default(0),
 }).strict().superRefine((target, context) => {
-  if (target.sourceMode === "local" && !target.sourcePath) {
+  if (target.sourceMode === "local" && !target.sourcePath && !target.sourceImportId) {
     context.addIssue({ code: "custom", path: ["sourcePath"], message: "Select a dedicated site source directory." });
+  }
+  if (target.sourceImportId && target.sourceMode !== "local") {
+    context.addIssue({ code: "custom", path: ["sourceImportId"], message: "Uploaded source requires local source mode." });
   }
   if (target.siteVersion && !target.siteVersionEvidence) {
     context.addIssue({ code: "custom", path: ["siteVersionEvidence"], message: "Identify the evidence for the supplied site version." });
   }
 });
 export type TargetInput = z.infer<typeof targetInputSchema>;
-export type Target = TargetInput & { id: string; createdAt: string };
+export type Target = Omit<TargetInput, "sourceImportId"> & { id: string; createdAt: string };
 export const sitesSchema = z.object({
   sites: z.array(z.object({
     id: z.guid(), name: z.string(), dataModel: z.enum(["standard", "enhanced"]), siteUrl: z.string().url().optional(),

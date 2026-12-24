@@ -192,6 +192,11 @@ export function App() {
   const [journeyModal, setJourneyModal] = useState(false);
   const [sessionTarget, setSessionTarget] = useState("");
   const [sourceMode, setSourceMode] = useState("local");
+  const [sourceFiles, setSourceFiles] = useState<File[]>([]);
+  const [sourceFolderName, setSourceFolderName] = useState("");
+  const [, refreshTargetForm] = useState(0);
+  const targetFormRef = useRef<HTMLFormElement>(null);
+  const sourcePickerRef = useRef<HTMLInputElement>(null);
   const [sites, setSites] = useState<z.infer<typeof sitesSchema>["sites"]>([]);
   const [discoveredId, setDiscoveredId] = useState("");
   const [discoveredUrl, setDiscoveredUrl] = useState("");
@@ -200,7 +205,17 @@ export function App() {
   function openTarget() {
     setSites([]); setDiscoveredId(""); setDiscoveredUrl(""); setDiscoveredModel("auto");
     setSourceMode("local");
+    setSourceFiles([]); setSourceFolderName("");
     setTargetModal(true);
+  }
+  function targetFieldsValid(): boolean {
+    const form = targetFormRef.current;
+    return !!form && Array.from(form.elements).every(control => {
+      if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) {
+        return control.validity.valid;
+      }
+      return true;
+    });
   }
 
   useEffect(() => {
@@ -262,6 +277,39 @@ export function App() {
   async function launch(target?: Target, blockedExample = false) {
     const next = await api("/missions", missionSchema, target ? { targetId: target.id } : { synthetic: true, blockedExample });
     setSelectedId(next.id); setMission(next); setTab("overview");
+  }
+  async function uploadSource(files: File[]): Promise<string> {
+    const sourceImport = await api("/source-imports", z.object({ id: z.string().uuid() }), {});
+    try {
+      for (const file of files) {
+        const relativePath = file.webkitRelativePath.split("/").slice(1).join("/");
+        if (!relativePath) throw new Error("The selected directory did not provide relative file paths. Choose the source folder again.");
+        const response = await fetch(`/api/source-imports/${sourceImport.id}?path=${encodeURIComponent(relativePath)}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}`, "Content-Type": "application/octet-stream" },
+          body: file,
+          signal: AbortSignal.timeout(90000),
+        });
+        const result: unknown = await response.json();
+        if (!response.ok) {
+          const error = z.object({ error: z.string() }).safeParse(result);
+          throw new ApiError(error.success ? error.data.error : `Source upload failed: HTTP ${response.status}`, response.status);
+        }
+        z.object({ uploaded: z.literal(true) }).parse(result);
+      }
+      return sourceImport.id;
+    } catch (failure) {
+      try {
+        const cleanup = await fetch(`/api/source-imports/${sourceImport.id}`, {
+          method: "DELETE", headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}` },
+        });
+        if (!cleanup.ok) throw new Error(`Temporary source cleanup returned HTTP ${cleanup.status}.`);
+      } catch (cleanupFailure) {
+        const originalMessage = failure instanceof Error ? failure.message : String(failure);
+        throw new Error(`${originalMessage} Temporary source cleanup also failed: ${cleanupFailure instanceof Error ? cleanupFailure.message : String(cleanupFailure)}`);
+      }
+      throw failure;
+    }
   }
   async function download() {
     if (!mission) return;
@@ -574,17 +622,39 @@ export function App() {
     </div></main>
 
     <Modal open={targetModal} title="Connect and analyze a website" close={() => setTargetModal(false)}>
-      <form onSubmit={(event: FormEvent<HTMLFormElement>) => {
+      <form ref={targetFormRef} onInput={event => {
+        if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+        refreshTargetForm(value => value + 1);
+      }} onChange={event => {
+        if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+        refreshTargetForm(value => value + 1);
+      }} onSubmit={(event: FormEvent<HTMLFormElement>) => {
         event.preventDefault(); const form = new FormData(event.currentTarget);
         void run("Creating target and collecting live evidence", async () => {
-          const input = {
-            name: get(form, "name"), environment: get(form, "environment"), orgUrl: get(form, "orgUrl"),
-            siteUrl: get(form, "siteUrl"), siteId: get(form, "siteId"), dataModel: get(form, "dataModel"),
-            sourceMode, credential: get(form, "credential"),
-            ...Object.fromEntries(["sourcePath", "tenantId", "siteVersion", "siteVersionEvidence"].filter(key => get(form, key)).map(key => [key, get(form, key)])),
-          };
-          const target = await api("/targets", targetSchema, targetInputSchema.parse(input));
-          await launch(target); setTargetModal(false);
+          if (!sourceFiles.length) throw new Error("Browse to a dedicated website source directory before connecting.");
+          const sourceImportId = await uploadSource(sourceFiles);
+          let targetCreated = false;
+          try {
+            const input = {
+              name: get(form, "name"), environment: get(form, "environment"), orgUrl: get(form, "orgUrl"),
+              siteUrl: get(form, "siteUrl"), siteId: get(form, "siteId"), dataModel: get(form, "dataModel"),
+              sourceMode, sourceImportId, credential: get(form, "credential"),
+              ...Object.fromEntries(["tenantId", "siteVersion", "siteVersionEvidence"].filter(key => get(form, key)).map(key => [key, get(form, key)])),
+            };
+            const target = await api("/targets", targetSchema, targetInputSchema.parse(input));
+            targetCreated = true;
+            await launch(target); setTargetModal(false);
+          } catch (failure) {
+            if (!targetCreated) {
+              const cleanup = await fetch(`/api/source-imports/${sourceImportId}`, {
+                method: "DELETE", headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}` },
+              });
+              if (!cleanup.ok) {
+                throw new Error(`${failure instanceof Error ? failure.message : String(failure)} Temporary source cleanup returned HTTP ${cleanup.status}.`);
+              }
+            }
+            throw failure;
+          }
         });
       }}><div className="banner"><Icon name="lock" /><p>This starts read-only collection and planning. It never approves an environment change.</p></div>
       <div className="form-grid"><Field name="name" title="Target label" required help="A memorable label, not a credential." />
@@ -606,17 +676,39 @@ export function App() {
           const site = sites.find(row => row.id === id && row.dataModel === model); setDiscoveredUrl(site?.siteUrl ?? "");
         }}><option value="">Select a discovered website</option>{sites.map(site => <option key={`${site.id}-${site.dataModel}`} value={`${site.id}:${site.dataModel}`}>{site.name} / {site.dataModel}</option>)}</select>}
           <small>Sign in from Connections & sessions first if needed. Discovery reads website records, not just installed tables.</small></div>
-        <label className="field">Website ID<input name="siteId" required value={discoveredId} onChange={event => setDiscoveredId(event.target.value)} /></label>
+        <label className="field">Website ID<input name="siteId" required pattern="[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}" value={discoveredId} onChange={event => setDiscoveredId(event.target.value)} /></label>
         <label className="field">Data model<select name="dataModel" value={discoveredModel} onChange={event => setDiscoveredModel(event.target.value)}><option value="auto">Detect selected website</option><option value="standard">Standard</option><option value="enhanced">Enhanced</option></select></label>
         <label className="field full">Power Pages site URL<input name="siteUrl" type="url" required value={discoveredUrl} onChange={event => setDiscoveredUrl(event.target.value)} /><small>Enter the hostname if discovery cannot supply it.</small></label>
         <label className="field full">Source collection<select value={sourceMode} onChange={event => setSourceMode(event.target.value)}>
           <option value="download" disabled>Automatic download unavailable</option><option value="local">Use an existing website source directory</option></select>
           <small>Acquire source separately using the appropriate traditional or SPA workflow; use original application source, not this audit kit.</small></label>
-        {sourceMode === "local" && <Field name="sourcePath" title="Dedicated website source directory" required full help="Absolute Windows path to downloaded site or application source." />}
+        {sourceMode === "local" && <div className="field full">Dedicated website source directory
+          <div className="actions"><input aria-label="Selected source directory" value={sourceFolderName} placeholder="No source directory selected" readOnly />
+            <button type="button" disabled={!!busy} onClick={() => sourcePickerRef.current?.click()}>Browse…</button></div>
+          <input ref={element => {
+            sourcePickerRef.current = element;
+            element?.setAttribute("webkitdirectory", "");
+          }} type="file" multiple hidden onChange={event => {
+            const selected = Array.from(event.currentTarget.files ?? []);
+            const root = selected[0]?.webkitRelativePath.split("/")[0] ?? "";
+            const excluded = new Set(["node_modules", ".git", "dist", "build", "coverage", ".auth", ".cockpit", "tests", "__tests__", "test-results", "playwright-report"]);
+            const files = selected.filter(file => {
+              const parts = file.webkitRelativePath.split("/").slice(1);
+              return parts.length > 0 && !parts.some(part => part.startsWith(".") || excluded.has(part)) &&
+                !/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(parts.at(-1) ?? "");
+            });
+            setSourceFolderName(root);
+            setSourceFiles(files);
+            event.currentTarget.value = "";
+          }} />
+          <small>{sourceFiles.length ? `${sourceFiles.length} source file(s) selected. Dependencies, hidden files, and tests are skipped.` :
+            sourceFolderName ? "The selected folder has no source files PortalScope can analyze." :
+              "Choose the locally acquired website source folder. The selected files are sent only to this loopback cockpit."}</small>
+        </div>}
       </div><details><summary>Optional view-version evidence</summary><div className="form-grid">
         <Field name="siteVersion" title="Site version" help="Only needed to approve UseFieldsFromView; e.g. 9.8.8.1." />
         <Field name="siteVersionEvidence" title="Version evidence" help="Describe where this version was observed." />
-      </div></details><div className="form-footer"><button type="button" onClick={() => setTargetModal(false)}>Cancel</button><button className="primary" disabled={!!busy}><Icon name="radar" />Connect & analyze</button></div></form>
+      </div></details><div className="form-footer"><button type="button" onClick={() => setTargetModal(false)}>Cancel</button><button className="primary" disabled={!!busy || !targetFieldsValid() || sourceFiles.length === 0 || sourceMode !== "local"}><Icon name="radar" />Connect & analyze</button></div></form>
     </Modal>
 
     <Modal open={approval?.mode === "synthetic"} title="Approve synthetic simulation" close={() => setApproval(null)}>

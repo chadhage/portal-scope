@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { Engine, evidenceFor, OperationError, syntheticSource } from "./engine.ts";
@@ -151,6 +151,39 @@ function body(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown
     request.on("error", rejectBody);
   });
 }
+async function binaryBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  if (request.headers["content-type"] !== "application/octet-stream") {
+    throw new OperationError("Send source files as application/octet-stream.", 415);
+  }
+  if (Number(request.headers["content-length"] ?? 0) > maxBytes) {
+    throw new OperationError("A source file exceeds the 5 MiB limit.", 413);
+  }
+  const chunks: Buffer[] = [];
+  let length = 0;
+  let tooLarge = false;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    length += bytes.length;
+    if (length > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!tooLarge) chunks.push(bytes);
+  }
+  if (tooLarge) throw new OperationError("A source file exceeds the 5 MiB limit.", 413);
+  return Buffer.concat(chunks);
+}
+function sourceParts(value: string): string[] {
+  const parts = value.split("/");
+  const excluded = /^(?:node_modules|dist|build|coverage|tests|__tests__|test-results|playwright-report)$/i;
+  if (!value || parts.length > 12 || parts.some(part => !/^[A-Za-z0-9_][A-Za-z0-9_. -]{0,99}$/.test(part) ||
+      /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part) ||
+      part.startsWith(".env") || excluded.test(part))) {
+    throw new OperationError("Source contains a prohibited path. Choose dedicated site files without dependencies, tests, or hidden files.", 422);
+  }
+  return parts;
+}
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   response.end(JSON.stringify(value));
@@ -174,6 +207,15 @@ export async function startCockpit(options: ServerOptions) {
   await mkdir(azureDirectory, { recursive: true, mode: 0o700 });
   if (!previousAzureDirectory) process.env.AZURE_CONFIG_DIR = azureDirectory;
   const engine = new Engine(store);
+  const sourceImports = new Map<string, { bytes: number; paths: Set<string>; lastActivity: number }>();
+  async function expireSourceImports() {
+    const expiresBefore = Date.now() - 30 * 60 * 1000;
+    for (const [id, pending] of sourceImports) {
+      if (pending.lastActivity >= expiresBefore) continue;
+      await rm(store.sourcePath(id), { recursive: true, force: true });
+      sourceImports.delete(id);
+    }
+  }
   const key = options.accessKey ?? process.env.COCKPIT_ACCESS_KEY ?? randomBytes(32).toString("hex");
   if (key.length < 24 || /\s/.test(key)) { await release(); throw new Error("The cockpit access key must have at least 24 non-whitespace characters."); }
   const tools = options.toolCapabilities ?? await capabilities();
@@ -266,6 +308,48 @@ export async function startCockpit(options: ServerOptions) {
             capabilities: [...tools, await engine.runtime.capability()],
             historyDiagnostics: store.historyDiagnostics(),
           });
+        }
+        if (path === "/api/source-imports" && request.method === "POST") {
+          z.object({}).strict().parse(await body(request));
+          await expireSourceImports();
+          if (sourceImports.size >= 5) throw new OperationError("Finish or cancel an existing source selection before starting another.", 429);
+          const id = randomUUID();
+          await mkdir(store.sourcePath(id), { mode: 0o700 });
+          sourceImports.set(id, { bytes: 0, paths: new Set(), lastActivity: Date.now() });
+          return json(response, 201, { id });
+        }
+        const sourceImport = /^\/api\/source-imports\/([a-f0-9-]+)$/.exec(path);
+        if (sourceImport) {
+          const id = uuid.parse(sourceImport[1]!);
+          const pending = sourceImports.get(id);
+          if (!pending) throw new OperationError("Source selection was not found or has expired.", 404);
+          if (request.method === "DELETE") {
+            await rm(store.sourcePath(id), { recursive: true, force: true });
+            sourceImports.delete(id);
+            return json(response, 200, { deleted: true });
+          }
+          if (request.method === "PUT") {
+            const parts = sourceParts(url.searchParams.get("path") ?? "");
+            const key = parts.join("/").toLowerCase();
+            if (pending.paths.has(key) || [...pending.paths].some(existing => existing.startsWith(`${key}/`)) ||
+                parts.slice(0, -1).some((_, index) => pending.paths.has(parts.slice(0, index + 1).join("/").toLowerCase()))) {
+              throw new OperationError("Source contains duplicate or conflicting file paths.", 422);
+            }
+            if (pending.paths.size >= 5000) throw new OperationError("Source exceeds 5,000 files; choose a narrower directory.", 413);
+            const contents = await binaryBody(request, 5 * 1024 * 1024);
+            const stagedBytes = [...sourceImports.values()].reduce((total, entry) => total + entry.bytes, 0);
+            if (stagedBytes + contents.length > 100 * 1024 * 1024) {
+              throw new OperationError("Total source exceeds 100 MiB; choose a narrower directory.", 413);
+            }
+            const directory = store.sourcePath(id);
+            await mkdir(join(directory, ...parts.slice(0, -1)), { recursive: true, mode: 0o700 });
+            await writeFile(join(directory, ...parts), contents, { flag: "wx", mode: 0o600 });
+            pending.paths.add(key);
+            pending.bytes += contents.length;
+            pending.lastActivity = Date.now();
+            return json(response, 201, { uploaded: true });
+          }
+          throw new OperationError("Method not allowed.", 405);
         }
         if (path === "/api/sites" && request.method === "POST") {
           const input = z.object({ orgUrl: targetInputSchema.shape.orgUrl, credential: targetInputSchema.shape.credential,
@@ -441,10 +525,18 @@ export async function startCockpit(options: ServerOptions) {
         }
         if (path === "/api/targets" && request.method === "POST") {
           const input = targetInputSchema.parse(await body(request));
-          const row = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+          const { sourceImportId, ...targetInput } = input;
+          let sourcePath = targetInput.sourcePath;
+          if (sourceImportId) {
+            const pending = sourceImports.get(sourceImportId);
+            if (!pending?.paths.size) throw new OperationError("Select and upload a non-empty source directory.", 422);
+            sourcePath = store.sourcePath(sourceImportId);
+          }
+          const row = { ...targetInput, ...(sourcePath ? { sourcePath } : {}), id: randomUUID(), createdAt: new Date().toISOString() };
           // Registered targets are part of the scope digest, so registration joins the other scope writers' queue.
           return exclusive(async () => {
             await store.saveTarget(row);
+            if (sourceImportId) sourceImports.delete(sourceImportId);
             return json(response, 201, row);
           });
         }
@@ -602,6 +694,7 @@ export async function startCockpit(options: ServerOptions) {
   }
   const watcher = setInterval(() => {
     void (async () => {
+      await expireSourceImports();
       const missions = await store.missions();
       for (const row of await store.targets()) {
         if (!row.monitorMinutes) continue;
@@ -621,6 +714,8 @@ export async function startCockpit(options: ServerOptions) {
       const closed = new Promise<void>((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
       server.closeAllConnections();
       await closed;
+      await Promise.all([...sourceImports.keys()].map(id => rm(store.sourcePath(id), { recursive: true, force: true })));
+      sourceImports.clear();
       await release();
     },
   };

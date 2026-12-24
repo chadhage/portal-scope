@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { extname, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { chromium, expect } from "@playwright/test";
 import { inventory, scan, setFields } from "../fixtures/factory.ts";
 import { startCockpit } from "../cockpit/server.ts";
@@ -74,6 +74,9 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
   let profiles: typeof profile[] = [];
   let journeys: unknown[] = [];
   const requests: { path: string; body: unknown }[] = [];
+  const sourceImportId = "70000000-0000-4000-8000-000000000001";
+  const sourceDirectory = await mkdtemp(resolve(".ui-connect-source-"));
+  await writeFile(join(sourceDirectory, "site.js"), "fetch('/_api/contacts?$select=firstname');");
   let rejectState = false;
   let reportDenied = true;
   let historyDiagnostics: { missionId: string; filename: string; code: string; message: string }[] = [];
@@ -83,9 +86,11 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body));
     };
     if (url.pathname.startsWith("/api/")) {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const body: unknown = raw ? JSON.parse(raw) : undefined;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      const raw = Buffer.concat(chunks);
+      const body: unknown = req.headers["content-type"] === "application/octet-stream"
+        ? raw.toString("utf8") : raw.length ? JSON.parse(raw.toString("utf8")) : undefined;
       requests.push({ path: url.pathname, body });
       if (url.pathname === "/api/state") {
         if (rejectState) return reply(401, { error: "Expired test key" });
@@ -102,6 +107,8 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       if (url.pathname === "/api/environment-assessments" && req.method === "POST") {
         return reply(201, administrativeAssessment);
       }
+      if (url.pathname === "/api/source-imports" && req.method === "POST") return reply(201, { id: sourceImportId });
+      if (url.pathname === `/api/source-imports/${sourceImportId}` && req.method === "PUT") return reply(201, { uploaded: true });
       if (url.pathname === "/api/targets" && req.method === "POST") return reply(201, target);
       if (url.pathname === "/api/missions" && req.method === "POST") {
         if (mission.status === "CANCELLED") mission = { ...mission, status: "READY", phase: "approve" };
@@ -182,13 +189,14 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await expect(connection.getByLabel("Website ID")).toHaveValue(target.siteId);
     await expect(connection.getByLabel("Power Pages site URL")).toHaveValue(target.siteUrl);
     await connection.getByLabel("Target label").fill(target.name);
-    await connection.getByLabel("Dedicated website source directory").fill(target.sourcePath!);
+    await connection.locator('input[webkitdirectory]').setInputFiles(sourceDirectory);
     await connection.getByRole("button", { name: "Connect & analyze" }).click();
     await expect(connection).not.toBeVisible();
     assert.deepEqual(requests.find(r => r.path === "/api/targets")?.body, {
       name: target.name, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId, environment: "uat",
-      dataModel: "standard", sourceMode: "local", sourcePath: target.sourcePath, credential: "azure-cli", monitorMinutes: 0,
+      dataModel: "standard", sourceMode: "local", sourceImportId, credential: "azure-cli", monitorMinutes: 0,
     });
+    assert.equal(requests.find(r => r.path === `/api/source-imports/${sourceImportId}`)?.body, "fetch('/_api/contacts?$select=firstname');");
     assert.deepEqual(requests.find(r => r.path === "/api/missions")?.body, { targetId: target.id });
 
     await page.getByRole("button", { name: "Try synthetic mission", exact: true }).click();
@@ -436,6 +444,7 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
   } finally {
     await browser?.close();
     await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done()));
+    await rm(sourceDirectory, { recursive: true, force: true });
   }
 });
 

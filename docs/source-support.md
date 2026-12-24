@@ -15,6 +15,8 @@ These are local synthetic tests, not platform qualification, completeness percen
 
 Classification of a SPA project does **not** mean framework/template/interprocedural analysis is supported. Download is deliberately disabled for every site type.
 
+For the local cockpit, acquire the source independently, then use **Connect and analyze a website → Use an existing website source directory → Browse…** to select its dedicated local folder. The browser transfers selected files over the authenticated loopback connection into private cockpit state; the cockpit does not retrieve source from the Power Pages server. The connect action remains disabled until required connection fields are valid and a non-empty source selection is made. Hidden files/directories, known dependency/build/auth/test folders and test/spec files are skipped in the picker. Uploads are limited to 5 MiB per file, 5,000 files and 100 MiB total. These are intake bounds, not evidence that the submitted directory is complete; review exclusions and bind the acquired source independently to the deployed release.
+
 ## Manifest and freshness
 
 `readSource` returns `SourceScan extends Scan` with `manifest: SourceManifestEntry[]`. Each entry contains relative `path`, `disposition` and a hex SHA-256 `fingerprint`. The aggregate `sourceHash` covers the sorted manifest, not just supported script files. `files` remains the analyzed-file list.

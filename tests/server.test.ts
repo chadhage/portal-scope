@@ -66,6 +66,32 @@ test("HTTP boundaries enforce host, key, origin, JSON and route validation", asy
   assert.equal((await fetch(cockpit.origin + "/health", { method: "POST" })).status, 405);
 });
 
+test("local source directory uploads are bounded, path-safe, and attached to the target", async t => {
+  const { cockpit, post, headers } = await fixture(t);
+  const started = await post("/api/source-imports", {});
+  assert.equal(started.status, 201);
+  const { id } = await started.json() as { id: string };
+  const upload = (path: string, text: string) => fetch(`${cockpit.origin}/api/source-imports/${id}?path=${encodeURIComponent(path)}`, {
+    method: "PUT",
+    headers: { Authorization: headers.Authorization, "Content-Type": "application/octet-stream" },
+    body: text,
+  });
+  assert.equal((await upload("../outside.js", "bad")).status, 422);
+  assert.equal((await upload("site.js", "fetch('/_api/contacts?$select=firstname')")).status, 201);
+  assert.equal((await upload("SITE.JS", "duplicate")).status, 422);
+
+  const created = await post("/api/targets", {
+    ...targetInput(), sourceMode: "local", sourceImportId: id,
+  });
+  assert.equal(created.status, 201);
+  const target = await created.json() as Target;
+  assert.equal(target.sourcePath, cockpit.store.sourcePath(id));
+  assert.equal(await readFile(join(target.sourcePath!, "site.js"), "utf8"), "fetch('/_api/contacts?$select=firstname')");
+  assert.equal((await fetch(`${cockpit.origin}/api/source-imports/${id}`, {
+    method: "DELETE", headers,
+  })).status, 404);
+});
+
 test("target profiles and journeys enforce target ownership and production safety", async t => {
   const { cockpit, get, post } = await fixture(t);
   const create = async (environment: "uat" | "prod") => {
