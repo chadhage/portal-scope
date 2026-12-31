@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { prepareWorkspace, workspaceInputSchema } from "../cockpit/workspace.ts";
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
-  const root = await mkdtemp(join(tmpdir(), "portalscope-workspace-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "portalscope-workspace-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -25,6 +25,30 @@ test("existing source initializes its own repository and rejects nested director
   await mkdir(nested);
   await assert.rejects(prepareWorkspace({ kind: "existing", directory: nested }), /repository root/i);
   await assert.rejects(prepareWorkspace({ kind: "git", directory: join(nested, "clone"), remote: "https://example.com/repo.git" }), /nested repositories/i);
+});
+
+test("worktrees and files are not accepted as a working directory", async t => {
+  const root = await fixture(t);
+  await writeFile(join(root, ".git"), "gitdir: elsewhere\n");
+  const unused = async () => assert.fail("must not run");
+  await assert.rejects(prepareWorkspace({ kind: "existing", directory: root }, unused), /worktrees/i);
+  await assert.rejects(prepareWorkspace({ kind: "existing", directory: join(root, ".git") }, unused), /dedicated working directory/i);
+});
+
+test("code-site downloads locate one nested source root and refuse ambiguity", async t => {
+  const root = await fixture(t);
+  const site = (name: string, folders: string[]) => prepareWorkspace({
+    kind: "site", directory: join(root, name), orgUrl: "https://fixture.crm.dynamics.com", siteId: randomUUID(),
+    dataModel: "standard", siteType: "spa",
+  }, async command => {
+    if (command !== "pac.exe") return;
+    for (const folder of folders) {
+      await mkdir(join(root, name, folder));
+      await writeFile(join(root, name, folder, "package.json"), "{}");
+    }
+  }, "pac.exe");
+  assert.equal((await site("one", ["app"])).directory, join(root, "one", "app"));
+  await assert.rejects(site("two", ["app", "admin"]), /exactly one identifiable source root/i);
 });
 
 test("clone requires a new directory and never accepts credentials in the remote URL", async t => {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, get as httpGet, request as httpRequest } from "node:http";
@@ -135,7 +135,7 @@ test("Windows Power Platform CLI sign-in uses an interactive console", { skip: p
 
 test("workspace preparation requires authentication and uses the selected local directory", async t => {
   const { cockpit, post } = await fixture(t);
-  const directory = await mkdtemp(join(tmpdir(), "portalscope-api-workspace-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "portalscope-api-workspace-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const unauthorized = await fetch(`${cockpit.origin}/api/workspaces`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "existing", directory }),
@@ -381,6 +381,19 @@ test("targets can be edited before Review and become immutable when a mission re
   assert.equal(updated.monitorMinutes, 30);
   assert.equal(updated.name, update.name);
   assert.equal((await cockpit.store.mission(earlyFailure.id))?.target.name, original.name, "past mission snapshots stay unchanged");
+  assert.equal((await put(`/api/targets/${updated.id}`, { ...update, sourceMode: "local", sourceImportId: randomUUID() })).status, 422,
+    "an unknown replacement source is refused");
+
+  const damaged = join(cockpit.store.directory, "missions", `${randomUUID()}.json`);
+  await writeFile(damaged, "{");
+  assert.equal((await put(`/api/targets/${updated.id}`, update)).status, 409, "damaged history blocks target changes");
+  assert.equal((await del(`/api/targets/${updated.id}`)).status, 409);
+  await rm(damaged);
+
+  const running = storedMission(updated, "SCANNING", "scan");
+  await cockpit.store.saveMission(running);
+  assert.equal((await put(`/api/targets/${updated.id}`, update)).status, 409);
+  await cockpit.store.saveMission({ ...storedMission(updated, "FAILED", "scan"), id: running.id });
 
   await cockpit.store.saveMission(storedMission(updated, "READY", "approve"));
   assert.equal((await put(`/api/targets/${updated.id}`, update)).status, 409);

@@ -262,6 +262,16 @@ test("an exported value that differs from the collected setting is never overwri
   assert.equal(await readFile(setting, "utf8"), drifted);
 });
 
+test("a setting exported into two files is never edited", async t => {
+  const { source, setting, original, mission, store } = await fixture(t);
+  await writeFile(join(source, "copy.yml"), original);
+  mission.scan = await readSource(source, mission.inventory!.tables);
+  mission.plan = makePlan(mission.target, mission.inventory!, mission.scan, []);
+  await reviewLocal(mission, store, { planHash: mission.plan.hash, settingId: mission.plan.changes[0]!.settingId, columns: requiredColumns });
+  await assert.rejects(applyLocal(mission, store, mission.plan.hash), /found 2/i);
+  assert.equal(await readFile(setting, "utf8"), original);
+});
+
 test("a commit with pre-existing tracked edits or a moved HEAD is left to the user", async t => {
   const { source, setting, original, mission, store } = await fixture(t);
   await git("git", ["add", "--", "setting.yml"], { cwd: source });
