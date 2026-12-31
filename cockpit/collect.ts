@@ -83,7 +83,7 @@ export async function discoverSites(
   credential: TokenSource = credentialFor(connection),
   fetcher: typeof fetch = fetch,
 ): Promise<DiscoveryResult> {
-  const reader = new ReadOnlyDataverseClient(connection.orgUrl, credential, fetcher);
+  const reader = new ReadOnlyDataverseClient(connection.orgUrl, credential, fetcher, connection.credential);
   const sites: DiscoveredSite[] = [];
   const modelsQueried: DiscoveryModelOutcome[] = [];
   // Any denied, malformed or failed request throws, so a model that returns here was fully read.
@@ -113,7 +113,7 @@ export async function discoverSites(
 }
 export async function collect(target: Target, credential: TokenSource = credentialFor(target), fetcher: typeof fetch = fetch):
 Promise<{ inventory: Inventory; model: ModelInfo }> {
-  const reader = new ReadOnlyDataverseClient(target.orgUrl, credential, fetcher);
+  const reader = new ReadOnlyDataverseClient(target.orgUrl, credential, fetcher, target.credential);
   async function entity(name: string) {
     if (!logicalName.test(name)) throw new Error(`Invalid metadata logical name: ${name}`);
     const row = await reader.get(`EntityDefinitions(LogicalName='${name}')?$select=LogicalName,EntitySetName,PrimaryIdAttribute`);

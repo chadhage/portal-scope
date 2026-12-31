@@ -1,5 +1,8 @@
 export interface TokenSource { getToken(scope: string): Promise<{ token: string } | null> }
 
+const maxPages = 1000;
+const maxRecords = 1_000_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -8,9 +11,10 @@ export class ReadOnlyDataverseClient {
   private readonly orgOrigin: string;
   private readonly credential: TokenSource;
   private readonly fetcher: typeof fetch;
+  private readonly credentialStrategy: "azure-cli" | "default" | undefined;
   private readonly apiPath = "/api/data/v9.2/";
 
-  constructor(org: string, credential: TokenSource, fetcher: typeof fetch = fetch) {
+  constructor(org: string, credential: TokenSource, fetcher: typeof fetch = fetch, credentialStrategy?: "azure-cli" | "default") {
     let url: URL;
     try {
       url = new URL(org);
@@ -23,6 +27,7 @@ export class ReadOnlyDataverseClient {
     this.orgOrigin = url.origin;
     this.credential = credential;
     this.fetcher = fetcher;
+    this.credentialStrategy = credentialStrategy;
   }
 
   private resolve(path: string, previous?: URL): URL {
@@ -60,26 +65,41 @@ export class ReadOnlyDataverseClient {
     try {
       accessToken = await this.credential.getToken(`${this.orgOrigin}/.default`);
     } catch {
-      throw new Error(`${description} failed: credential acquisition failed.`);
+      const guidance = this.credentialStrategy === "azure-cli"
+        ? " Install Azure CLI if needed and sign in to the Azure CLI session used by PortalScope. Check the tenant ID and Dataverse organization URL, then retry."
+        : this.credentialStrategy === "default"
+          ? " Check the configured default Azure credential and tenant ID, then retry."
+          : "";
+      throw new Error(`${description} failed: credential acquisition failed.${guidance}`);
     }
     if (!accessToken || typeof accessToken.token !== "string" || !accessToken.token.trim()) {
       throw new Error(`${description} failed: credential returned an empty token.`);
     }
     let response: Response;
-    try {
-      response = await this.fetcher(url.href, {
-        method: "GET",
-        redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${accessToken.token}`,
-          "OData-MaxVersion": "4.0",
-          "OData-Version": "4.0",
-        },
-      });
-    } catch {
-      throw new Error(`${description} failed: network error or request timeout.`);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await this.fetcher(url.href, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(30_000),
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${accessToken.token}`,
+            "OData-MaxVersion": "4.0",
+            "OData-Version": "4.0",
+          },
+        });
+      } catch {
+        throw new Error(`${description} failed: network error or request timeout.`);
+      }
+      if (response.status !== 429 || attempt >= 2) break;
+      const retryAfter = response.headers.get("retry-after");
+      const seconds = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined;
+      const date = retryAfter && seconds === undefined ? Date.parse(retryAfter) : NaN;
+      const milliseconds = seconds !== undefined ? seconds * 1000 : Number.isFinite(date) ? Math.max(0, date - Date.now()) : 1000 * (attempt + 1);
+      if (milliseconds > 5000) throw new Error(`${description} was throttled (HTTP 429); retry after ${Math.ceil(milliseconds / 1000)} seconds.`);
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, milliseconds));
     }
     if (!response.ok && !(allowNotFound && response.status === 404)) {
       throw new Error(`${description} failed with HTTP ${response.status}.`);
@@ -112,6 +132,7 @@ export class ReadOnlyDataverseClient {
     const visited = new Set<string>();
     const records: Record<string, unknown>[] = [];
     while (true) {
+      if (visited.size >= maxPages) throw new Error(`Dataverse GET ${url.pathname} exceeded the ${maxPages}-page safety limit; inventory is incomplete.`);
       if (visited.has(url.href)) {
         throw new Error(`Dataverse GET ${url.pathname} encountered a repeated pagination nextLink.`);
       }
@@ -121,6 +142,7 @@ export class ReadOnlyDataverseClient {
       if (!Array.isArray(body.value) || !body.value.every(isRecord)) {
         throw new Error(`Dataverse GET ${url.pathname} returned an invalid value record array (HTTP ${response.status}).`);
       }
+      if (records.length + body.value.length > maxRecords) throw new Error(`Dataverse GET ${url.pathname} exceeded the ${maxRecords}-record safety limit; inventory is incomplete.`);
       records.push(...body.value);
       const next = body["@odata.nextLink"];
       if (next === undefined) return records;

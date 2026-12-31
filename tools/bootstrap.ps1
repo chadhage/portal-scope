@@ -103,6 +103,10 @@ function Start-PortalScope {
     $env:PATH = (Split-Path -Parent $runtime.NodePath) + ';' + $env:PATH
     Write-Host "[OK] Node.js $($runtime.Version) and npm"
     Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+    if (!$CheckOnly) {
+        & $runtime.NodePath 'tools\authenticate.mjs'
+        if ($LASTEXITCODE -ne 0) { throw 'Authentication was not verified. PortalScope was not started.' }
+    }
     $arguments = @('tools\setup.mjs')
     if ($CheckOnly) { $arguments += '--check' }
     & $runtime.NodePath @arguments

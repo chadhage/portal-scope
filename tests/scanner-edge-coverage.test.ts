@@ -165,6 +165,13 @@ test("unclosed and non-executable HTML scripts are explicit source gaps", () => 
   assert.ok(calls.every(call => !call.reasons.some(reason => reason.includes("External script"))));
 });
 
+test("ordinary HTML fragments do not become JavaScript syntax errors, while inline handlers remain explicit gaps", () => {
+  assert.deepEqual(scanText("page.html", "<p>Ordinary markup</p>", tables), []);
+  const calls = scanText("page.html", '<p onclick="fetch(dynamicUrl)">Run</p>', tables);
+  assert.ok(calls.some(call => call.reasons.some(reason => reason.includes("Inline HTML event handlers"))));
+  assert.ok(calls.every(call => call.status === "UNRESOLVED"));
+});
+
 test("computed transport names, constants and CRLF preserve request and source evidence", () => {
   const source = [
     'const base = "/_api/fixture_orders";',

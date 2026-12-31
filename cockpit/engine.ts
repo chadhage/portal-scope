@@ -8,6 +8,7 @@ import type { TokenSource } from "../inventory/client.ts";
 import { collect, credentialFor } from "./collect.ts";
 import { audit, makePlan, relevantSnapshotHash, reviewCalls, securityHash } from "./plan.ts";
 import { downloadSource, gitCommit, readSource, sha256, sourceUnchanged } from "./source.ts";
+import { validateLocalCoverage } from "./local-workflow.ts";
 import { Store } from "./store.ts";
 import { Runtime } from "./runtime.ts";
 import { mergeCacheRetry, redactEvidence, releaseSecurityWarning, scopedDimensions } from "./verification.ts";
@@ -65,12 +66,33 @@ export class Engine {
     }
   }
   async recover(): Promise<void> {
-    for (const mission of await this.store.missions()) if (active.has(mission.status)) {
-      mission.status = "FAILED";
-      mission.error = "The previous process stopped during this mission. Applied changes are retained in the record. Recollect before any further writes.";
-      if (mission.external && mission.plan) mission.external.outcome = reconcileExternal(mission.plan.changes);
-      delete mission.verification;
-      await this.event(mission, mission.phase, mission.error, "error");
+    for (const mission of await this.store.missions()) {
+      if (mission.local?.state === "APPLIED" && (mission.local.verifiedAt || mission.local.completedAt)) {
+        try { validateLocalCoverage(mission); }
+        catch (error) {
+          if (!(error instanceof OperationError)) throw error;
+          delete mission.local.verifiedAt;
+          delete mission.local.completedAt;
+          await this.event(mission, mission.phase, `Local completion was invalidated: ${error.message}`, "warning");
+        }
+      }
+      if (mission.local?.state === "APPLYING") {
+        const unchanged = mission.local.files.length === 0 && !!mission.scan && await sourceUnchanged(mission.scan);
+        mission.local.state = unchanged ? "REVIEWING" : "PARTIAL";
+        const message = unchanged
+          ? "The previous process stopped during local application. No source changes were detected; review and retry."
+          : "The previous process stopped during local application. Files may have changed without being recorded. Inspect the working directory and Git diff, then recollect before retrying.";
+        delete mission.local.verifiedAt;
+        delete mission.local.completedAt;
+        await this.event(mission, mission.phase, message, "warning");
+      }
+      if (active.has(mission.status)) {
+        mission.status = "FAILED";
+        mission.error = "The previous process stopped during this mission. Applied changes are retained in the record. Recollect before any further writes.";
+        if (mission.external && mission.plan) mission.external.outcome = reconcileExternal(mission.plan.changes);
+        delete mission.verification;
+        await this.event(mission, mission.phase, mission.error, "error");
+      }
     }
   }
   private async event(mission: Mission, phase: Phase, message: string, level: "info" | "warning" | "error" = "info"): Promise<void> {

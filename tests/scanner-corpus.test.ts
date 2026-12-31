@@ -6,6 +6,18 @@ import { scanText } from "../scanner/index.ts";
 const tables = inventory().tables;
 const route = "/_api/fixture_orders?$select=fixture_name";
 
+test("large or deeply nested inputs fail closed instead of blocking or overflowing", () => {
+  for (const [source, reason] of [
+    ["var a=1;".repeat(40_000), /256 KiB/],
+    ["(".repeat(20_000) + ")".repeat(20_000), /nesting/],
+  ] as const) {
+    const calls = scanText("large.js", source, tables);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.status, "UNRESOLVED");
+    assert.match(calls[0]!.reasons[0]!, reason);
+  }
+});
+
 for (const [label, source] of [
   ["fetch", `fetch("${route}");`],
   ["window.fetch", `window.fetch("${route}");`],

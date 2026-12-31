@@ -267,6 +267,20 @@ export interface Verification {
   invalidatedAt?: string;
   invalidationReasons?: string[];
 }
+export const localWorkflowSchema = z.object({
+  reviews: z.array(z.object({
+    settingId: z.string(), planHash: digest, columns: z.array(z.string()), reviewedAt: z.string(),
+  }).strict()),
+  files: z.array(z.object({
+    path: z.string(), beforeHash: digest, afterHash: digest, settingId: z.string(),
+    name: z.string(), value: z.string(), cleanBefore: z.boolean(),
+  }).strict()),
+  state: z.enum(["REVIEWING", "APPLYING", "APPLIED", "PARTIAL", "NO_CHANGES"]),
+  sourceHashAfter: digest.optional(),
+  verifiedAt: z.string().optional(), completedAt: z.string().optional(),
+  commit: z.string().optional(), pushedAt: z.string().optional(),
+}).strict();
+export type LocalWorkflow = z.infer<typeof localWorkflowSchema>;
 export const sourceManifestEntrySchema = sourceManifestSchema.element;
 export type CockpitScan = Scan;
 const dimensionSchema = z.object({
@@ -299,6 +313,7 @@ export interface Mission {
     schemaVersion: 1; redacted: true; freshness: "RECORDED_ONLY"; integrityScope: string; missingDimensions: string[];
   };
   verification?: Verification;
+  local?: LocalWorkflow;
   warnings: string[];
   error?: string;
   sourceDirectory?: string;
@@ -490,9 +505,10 @@ export const missionSchema: z.ZodType<Mission> = z.object({
     integrityScope: z.string(), missingDimensions: z.array(z.string()),
   }).strict().optional(),
   verification: verificationSchema.optional(), warnings: z.array(z.string()), error: z.string().optional(),
+  local: localWorkflowSchema.optional(),
   sourceDirectory: z.string().optional(), gitCommit: z.string().nullable(),
 }).transform(value => {
-  const { inventory, model, scan, plan, verification, external, handoff, exportEvidence, error, sourceDirectory, ...required } = value;
+  const { inventory, model, scan, plan, verification, local, external, handoff, exportEvidence, error, sourceDirectory, ...required } = value;
   const legacyLiveComplete = value.mode === "live" && (value.status === "VERIFIED" || verification?.complete === true);
   const liveVerification = value.mode === "live" && verification;
   const scopedVerification = liveVerification ? {
@@ -511,6 +527,7 @@ export const missionSchema: z.ZodType<Mission> = z.object({
     ...(handoff !== undefined ? { handoff } : {}),
     ...(exportEvidence !== undefined ? { exportEvidence } : {}),
     ...(scopedVerification !== undefined ? { verification: scopedVerification } : {}), ...(error !== undefined ? { error } : {}),
+    ...(local !== undefined ? { local } : {}),
     ...(sourceDirectory !== undefined ? { sourceDirectory } : {}),
   };
 });

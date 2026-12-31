@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { classifyAcquisition, validateSourceProvenance, validateSupplementalObservation } from "../cockpit/provenance.ts";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { readSource, sourceUnchanged } from "../cockpit/source.ts";
 
 const binding = {
@@ -97,6 +98,24 @@ test("G02 manifest fingerprints unsupported additions, edits and removals withou
     assert.equal((await readSource(root, [])).sourceHash, first.sourceHash);
     await writeFile(join(root, "new.unsupported"), "unknown material");
     assert.notEqual((await readSource(root, [])).sourceHash, first.sourceHash);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("ordinary static files are fingerprinted while suspicious non-script content remains blocked", async () => {
+  const root = await mkdtemp(join(process.cwd(), ".gold-source-"));
+  try {
+    for (const [name, content] of Object.entries({
+      "theme.css": "body { color: red }", "logo.png": "fixture",
+      "README.md": "Documentation", ".gitignore": "node_modules", "web.json": '{"title":"fixture"}',
+    })) await writeFile(join(root, name), content);
+    const scan = await readSource(root, []);
+    assert.deepEqual(scan.errors, []);
+    assert.equal(scan.manifest.length, 5);
+    await writeFile(join(root, `.portalscope-${randomUUID()}.tmp`), "interrupted temporary write");
+    assert.equal(await sourceUnchanged(scan), true);
+    await writeFile(join(root, "web.json"), '{"url":"/_api/fixture_orders"}');
+    assert.equal(await sourceUnchanged(scan), false);
+    assert.match((await readSource(root, [])).errors[0]!, /possible executable or API content/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

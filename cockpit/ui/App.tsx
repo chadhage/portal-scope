@@ -12,6 +12,7 @@ import { ApiError, Badge, Field, Icon, Panel, api, get, icons, keyName } from ".
 import type { OperationRunner } from "./shared.tsx";
 import { ScopePanel } from "./ScopePanel.tsx";
 import { GuidedMode } from "./GuidedMode.tsx";
+import { WorkspaceWizard } from "./WorkspaceWizard.tsx";
 import { initialFlow } from "./guided.ts";
 import type { GuidedFlow } from "./guided.ts";
 
@@ -182,15 +183,18 @@ export function App() {
   const [mission, setMission] = useState<Mission | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [guided, setGuided] = useState(false);
+  const [decisionGuide, setDecisionGuide] = useState(false);
   const [flow, setFlow] = useState<GuidedFlow>(initialFlow);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [loginNotice, setLoginNotice] = useState("");
   const [stopping, setStopping] = useState("");
   const [revision, setRevision] = useState(0);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");
   const [targetModal, setTargetModal] = useState(false);
   const [editingTarget, setEditingTarget] = useState<Target | null>(null);
   const [targetFormVersion, setTargetFormVersion] = useState(0);
+  const [targetStep, setTargetStep] = useState(0);
   const [deletingTarget, setDeletingTarget] = useState<Target | null>(null);
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [approval, setApproval] = useState<Mission | null>(null);
@@ -203,20 +207,28 @@ export function App() {
   const [sourceMode, setSourceMode] = useState("local");
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [sourceFolderName, setSourceFolderName] = useState("");
+  const [workspaceKind, setWorkspaceKind] = useState<"upload" | "existing" | "git" | "site">("existing");
+  const [workspacePath, setWorkspacePath] = useState("");
+  const [workspaceRemote, setWorkspaceRemote] = useState("");
+  const [workspaceSiteType, setWorkspaceSiteType] = useState<"traditional" | "spa">("traditional");
+  const [workspace, setWorkspace] = useState<{ directory: string; notice: string; binding?: string } | null>(null);
   const [, refreshTargetForm] = useState(0);
   const targetFormRef = useRef<HTMLFormElement>(null);
+  const targetStepRef = useRef<HTMLHeadingElement>(null);
   const sourcePickerRef = useRef<HTMLInputElement>(null);
   const [sites, setSites] = useState<z.infer<typeof sitesSchema>["sites"]>([]);
   const [discoveredId, setDiscoveredId] = useState("");
   const [discoveredUrl, setDiscoveredUrl] = useState("");
   const [discoveredModel, setDiscoveredModel] = useState("auto");
   const [filter, setFilter] = useState("");
-  function openTarget(target?: Target) {
+  function openTarget(target?: Target, kind: "existing" | "git" | "site" = "existing") {
     setEditingTarget(target ?? null);
+    setTargetStep(0);
     setTargetFormVersion(version => version + 1);
     setSites([]); setDiscoveredId(""); setDiscoveredUrl(""); setDiscoveredModel("auto");
+    setLoginNotice(""); setError("");
     setSourceMode("local");
-    setSourceFiles([]); setSourceFolderName("");
+    setSourceFiles([]); setSourceFolderName(""); setWorkspaceKind(target ? "upload" : kind); setWorkspacePath(""); setWorkspaceRemote(""); setWorkspace(null);
     if (target) {
       setDiscoveredId(target.siteId);
       setDiscoveredUrl(target.siteUrl);
@@ -231,8 +243,9 @@ export function App() {
     if (missions.some(missionIsActive)) return "Wait for the active mission to finish before changing this target.";
     return "";
   }
-  const sourceSelectionRequired = sourceMode === "local" && !sourceFiles.length &&
-    (!editingTarget || editingTarget.sourceMode !== "local" || !editingTarget.sourcePath);
+  const sourceSelectionRequired = sourceMode === "local" && (workspaceKind === "upload"
+    ? !sourceFiles.length && (!editingTarget || editingTarget.sourceMode !== "local" || !editingTarget.sourcePath)
+    : !workspace);
   function targetFieldsValid(): boolean {
     const form = targetFormRef.current;
     return !!form && Array.from(form.elements).every(control => {
@@ -241,6 +254,40 @@ export function App() {
       }
       return true;
     });
+  }
+  const guidedTarget = guided && !editingTarget;
+  useEffect(() => {
+    if (targetModal && guidedTarget) targetStepRef.current?.focus();
+  }, [targetModal, guidedTarget, targetStep]);
+  function clearGuidedWebsite() {
+    setSites([]); setDiscoveredId(""); setDiscoveredUrl(""); setDiscoveredModel("auto");
+    if (workspaceKind === "site") setWorkspace(null);
+  }
+  function nextTargetStep() {
+    const form = targetFormRef.current;
+    if (!form) return;
+    const valid = (name: string) => {
+      const field = form.elements.namedItem(name);
+      return (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) && field.validity.valid;
+    };
+    if (targetStep === 0 && !valid("orgUrl")) {
+      setError("Enter a valid Dataverse organization URL to continue.");
+      return;
+    }
+    if (targetStep === 1 && (!valid("siteId") || !valid("siteUrl"))) {
+      setError("Select a website and provide its site URL, or enter its details manually.");
+      return;
+    }
+    if (targetStep === 1 && workspaceKind === "site" && discoveredModel === "auto") {
+      setError("Choose the website's data model before downloading its source.");
+      return;
+    }
+    if (targetStep === 2 && sourceSelectionRequired) {
+      setError("Prepare the working directory before continuing.");
+      return;
+    }
+    setError("");
+    setTargetStep(step => Math.min(step + 1, 3));
   }
 
   useEffect(() => {
@@ -434,13 +481,19 @@ export function App() {
           sessionStorage.removeItem(keyName); setUnlocked(false); setState(null); setMission(null); setFlow(initialFlow());
         }}><Icon name="lock" /></button></div>
     </header><div className="workspace">{guided ? <>{statusBanners}{historyBanner}
+      {decisionGuide ? <><button className="ghost" onClick={() => setDecisionGuide(false)}>Workspace workflow</button>
       <GuidedMode targets={state?.targets ?? []} missions={state?.missions ?? []} mission={mission} selectedId={selectedId} busy={busy}
         flow={flow} onFlow={setFlow}
         onSelect={id => { setSelectedId(id); if (!id) setMission(null); }}
         onCollect={target => void run("Collecting evidence", () => launch(target))}
         onSynthetic={() => void run("Training", () => launch())}
         onConnect={() => openTarget()}
-        onAdvanced={next => { setGuided(false); setTab(next); }} /></> : <>
+        onAdvanced={next => { setGuided(false); setTab(next); }} /></> :
+      <WorkspaceWizard targets={state?.targets ?? []} missions={state?.missions ?? []} mission={mission} selectedId={selectedId} busy={busy} run={run}
+        onSelect={id => { setSelectedId(id); if (!id) setMission(null); }}
+        onCollect={target => void run("Collecting evidence", () => launch(target))}
+        onConnect={kind => openTarget(undefined, kind)} onInspect={setReview}
+        onDecisionGuide={() => setDecisionGuide(true)} />}</> : <>
       <div className="page-heading"><div><p className="eyebrow">Column access remediation</p><h1>{tab === "history" ? "Mission history" : tab === "setup" ? "Connections & sessions" :
         tab === "scope" ? "Scope reconciliation" : mission ? mission.target.name : "Your operation, under control."}</h1>
         <p>{mission && !["history", "setup", "scope"].includes(tab) ? `Mission ${mission.id.slice(0, 8)} / ${mission.target.environment.toUpperCase()} / ${mission.mode === "synthetic" ? "isolated synthetic training" : "selected live website"}` :
@@ -467,10 +520,16 @@ export function App() {
       </Panel> : tab === "setup" ? <>
         <Panel title="Operating capabilities" subtitle="Missing tooling is explicit; no synthetic fallback is used for live operations."><div className="panel-body checks">
           {state?.capabilities.map(tool => <div className="check-row" key={tool.name}><div><h3>{tool.name}</h3><p>{tool.detail}</p></div><Badge value={tool.available ? "READY" : "SETUP NEEDED"} /></div>)}
-          <div className="actions"><button disabled={!!busy} onClick={() => void run("Waiting for Azure CLI sign-in", async () => {
-            await api("/auth/login", z.object({ signedIn: z.boolean(), notice: z.string() }), { confirmed: true, ...(chosenTarget?.tenantId ? { tenantId: chosenTarget.tenantId } : {}) });
-          })}><Icon name="lock" />Sign in to Azure CLI</button><a href="https://learn.microsoft.com/power-platform/developer/cli/introduction" target="_blank" rel="noreferrer">Power Platform CLI setup</a></div>
-          <p className="small muted">The cockpit uses a private Azure CLI profile by default. Browser sessions and mission data stay in your local user-data directory, outside Git.</p>
+          <div className="actions"><button disabled={!!busy} onClick={() => {
+            setLoginNotice("");
+            void run("Complete Azure CLI sign-in in the new window", async () => {
+              const result = await api("/auth/login", z.object({ signedIn: z.boolean(), notice: z.string() }), { confirmed: true, ...(chosenTarget?.tenantId ? { tenantId: chosenTarget.tenantId } : {}) });
+              setLoginNotice(result.notice);
+            });
+          }}><Icon name="lock" />Sign in to Azure CLI</button><a href="https://learn.microsoft.com/power-platform/developer/cli/introduction" target="_blank" rel="noreferrer">Power Platform CLI setup</a></div>
+          {loginNotice && <p role="status">{loginNotice}</p>}
+          <p className="small muted">On Windows, complete sign-in in the separate console and account windows. If sign-in times out, complete or close that console before retrying.</p>
+          <p className="small muted">The cockpit uses your existing Azure CLI session by default. Signing in can change the active account in that shared profile. Browser sessions and mission data stay in your local user-data directory, outside Git.</p>
         </div></Panel>
         <Panel title="Connected websites & read-only watch" subtitle="Targets can be edited or deleted only before any mission reaches Review. Optional scheduled analysis never approves changes or executes interactive write journeys.">
           <div className="table-wrap"><table><thead><tr><th>Target</th><th>Watch</th><th>Actions</th></tr></thead><tbody>
@@ -654,16 +713,26 @@ export function App() {
 
     <Modal open={targetModal} title={editingTarget ? "Edit target" : "Connect and analyze a website"} close={() => setTargetModal(false)}>
       <form key={targetFormVersion} ref={targetFormRef} onInput={event => {
-        if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+        if (event.target instanceof HTMLSelectElement || (event.target instanceof HTMLInputElement && event.target.type === "file")) return;
+        if (guidedTarget && event.target instanceof HTMLInputElement && ["orgUrl", "tenantId"].includes(event.target.name)) clearGuidedWebsite();
         refreshTargetForm(value => value + 1);
       }} onChange={event => {
         if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+        if (guidedTarget && event.target instanceof HTMLSelectElement && event.target.name === "credential") clearGuidedWebsite();
+        if (guidedTarget && workspaceKind === "site" &&
+            (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) &&
+            ["siteId", "dataModel"].includes(event.target.name)) setWorkspace(null);
         refreshTargetForm(value => value + 1);
       }} onSubmit={(event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault(); const form = new FormData(event.currentTarget);
+        event.preventDefault();
+        if (guidedTarget && targetStep < 3) { nextTargetStep(); return; }
+        const form = new FormData(event.currentTarget);
         const targetBeingEdited = editingTarget;
         void run(targetBeingEdited ? "Saving target" : "Creating target and collecting live evidence", async () => {
           if (sourceSelectionRequired) throw new Error("Browse to a dedicated website source directory before saving.");
+          if (workspace?.binding && workspace.binding !== JSON.stringify([get(form, "orgUrl"), get(form, "siteId"), get(form, "dataModel")])) {
+            throw new Error("The selected environment, website or data model changed after download. Prepare the workspace again.");
+          }
           const sourceImportId = sourceFiles.length ? await uploadSource(sourceFiles) : undefined;
           let sourceAttached = false;
           try {
@@ -684,9 +753,9 @@ export function App() {
               sourceAttached = true;
               setTargetModal(false); setEditingTarget(null);
             } else {
-              if (!sourceImportId) throw new Error("Browse to a dedicated website source directory before connecting.");
+              if (!sourceImportId && !workspace) throw new Error("Prepare a dedicated website source directory before connecting.");
               const input = targetInputSchema.parse({
-                ...fields, sourceImportId, monitorMinutes: 0,
+                ...fields, ...(sourceImportId ? { sourceImportId } : { sourcePath: workspace!.directory }), monitorMinutes: 0,
                 ...(get(form, "tenantId") ? { tenantId: get(form, "tenantId") } : {}),
                 ...(get(form, "siteVersion") ? { siteVersion: get(form, "siteVersion"), siteVersionEvidence: get(form, "siteVersionEvidence") } : {}),
               });
@@ -706,12 +775,51 @@ export function App() {
             throw failure;
           }
         });
-      }}><div className="banner"><Icon name="lock" /><p>{editingTarget ? "Editing updates this target only. Existing missions remain unchanged." : "This starts read-only collection and planning. It never approves an environment change."}</p></div>
-      <div className="form-grid"><Field name="name" title="Target label" required value={editingTarget?.name ?? ""} help="A memorable label, not a credential." />
-        <label className="field">Environment<select name="environment" defaultValue={editingTarget?.environment ?? "uat"}>{["dev", "test", "uat", "preprod", "prod"].map(env => <option key={env}>{env}</option>)}</select></label>
+      }}><div className="banner"><Icon name="lock" /><p>{editingTarget ? "Editing updates this target only. Existing missions remain unchanged." : "Connecting and analyzing are read-only. Nothing is changed on your website."}</p></div>
+      {error && <div className="banner error" role="alert">{error}</div>}
+      {loginNotice && <p role="status">{loginNotice}</p>}
+      {guidedTarget && <><p className="eyebrow">Step {targetStep + 1} of 4</p>
+        <h3 ref={targetStepRef} tabIndex={-1}>{["Connect to your environment", "Choose your website", "Prepare your working directory", "Review and start analysis"][targetStep]}</h3>
+        <p>{[
+          "Enter your organization URL. Sign in if you have not already done so.",
+          "Find the website you want to review. Your website will not be modified.",
+          "Choose where the source will be kept on this computer.",
+          "Give this analysis a name and confirm its environment. You can review findings before making local changes.",
+        ][targetStep]}</p>{busy && <p role="status">{busy}...</p>}</>}
+      <div className="form-grid"><div className="target-step" hidden={guidedTarget && targetStep !== 3}>
+        <Field name="name" title="Target label" required value={editingTarget?.name ?? ""} help="A memorable label, not a credential." />
+        <label className="field">Environment<select name="environment" aria-label="Environment" required={guidedTarget} defaultValue={guidedTarget ? "" : editingTarget?.environment ?? "uat"}>
+          {guidedTarget && <option value="">Select an environment</option>}{["dev", "test", "uat", "preprod", "prod"].map(env => <option key={env}>{env}</option>)}</select></label>
+        </div><div className="target-step" hidden={guidedTarget && targetStep !== 0}>
         <Field name="orgUrl" title="Dataverse organization URL" type="url" required full value={editingTarget?.orgUrl ?? ""} help="https://yourorg.crm.dynamics.com" />
-        <label className="field">Credential strategy<select name="credential" defaultValue={editingTarget?.credential ?? "azure-cli"}><option value="azure-cli">Private Azure CLI profile</option><option value="default">Configured default Azure credential</option></select></label>
+        {guidedTarget ? <details className="field full"><summary>Connection options (optional)</summary><div className="form-grid">
+          <label className="field">Credential strategy<select name="credential" defaultValue="azure-cli"><option value="azure-cli">Azure CLI session</option><option value="default">Configured default Azure credential</option></select></label>
+          <Field name="tenantId" title="Tenant ID (optional)" help="Use for an explicit Azure CLI tenant." />
+        </div></details> : <>
+        <label className="field">Credential strategy<select name="credential" defaultValue={editingTarget?.credential ?? "azure-cli"}><option value="azure-cli">Azure CLI session</option><option value="default">Configured default Azure credential</option></select></label>
         <Field name="tenantId" title="Tenant ID (optional)" value={editingTarget?.tenantId ?? ""} help="Use for an explicit Azure CLI tenant." />
+        </>}
+        <div className="field full"><div className="actions"><button type="button" disabled={!!busy} onClick={event => {
+          const form = new FormData(event.currentTarget.form!);
+          setLoginNotice("");
+          void run("Complete Azure CLI sign-in in the new window", async () => {
+            const result = await api("/auth/login", z.object({ signedIn: z.boolean(), notice: z.string() }), {
+              confirmed: true, ...(get(form, "tenantId") ? { tenantId: get(form, "tenantId") } : {}),
+            });
+            setLoginNotice(result.notice);
+          });
+        }}>Sign in to Azure CLI</button>
+        {!guidedTarget && workspaceKind === "site" && <button type="button" disabled={!!busy} onClick={event => {
+          const form = new FormData(event.currentTarget.form!);
+          setLoginNotice("");
+          void run("Complete Power Platform CLI sign-in in the new window", async () => {
+            const result = await api("/auth/pac-login", z.object({ signedIn: z.boolean(), notice: z.string() }),
+              { confirmed: true, orgUrl: get(form, "orgUrl") });
+            setLoginNotice(result.notice);
+          });
+        }}>Sign in to Power Platform CLI</button>}</div>
+          <small>{guidedTarget ? "Your existing Azure CLI session is used automatically. Signing in opens a separate window and may change its active account." : "Azure CLI is used for discovery; signing in can change its active account. Power Platform CLI uses a separate profile."}</small></div>
+        </div><div className="target-step" hidden={guidedTarget && targetStep !== 1}>
         <div className="field full"><button type="button" disabled={!!busy} onClick={event => {
           const form = new FormData(event.currentTarget.form!);
           void run("Discovering website records", async () => {
@@ -720,19 +828,66 @@ export function App() {
             setSites(found.sites);
             if (!found.sites.length) throw new Error("No website records were found in this environment.");
           });
-        }}><Icon name="radar" />Discover websites</button>{sites.length > 0 && <select aria-label="Discovered website" value={`${discoveredId}:${discoveredModel}`} onChange={event => {
+        }}><Icon name="radar" />Discover websites</button>{sites.length > 0 && <select aria-label="Discovered website" value={discoveredId ? `${discoveredId}:${discoveredModel}` : ""} onChange={event => {
           const [id, model] = event.target.value.split(":");
+          if (guidedTarget && workspaceKind === "site" && (id !== discoveredId || model !== discoveredModel)) setWorkspace(null);
           setDiscoveredId(id ?? ""); setDiscoveredModel(model ?? "auto");
           const site = sites.find(row => row.id === id && row.dataModel === model); setDiscoveredUrl(site?.siteUrl ?? "");
         }}><option value="">Select a discovered website</option>{sites.map(site => <option key={`${site.id}-${site.dataModel}`} value={`${site.id}:${site.dataModel}`}>{site.name} / {site.dataModel}</option>)}</select>}
           <small>Sign in from Connections & sessions first if needed. Discovery reads website records, not just installed tables.</small></div>
-        <label className="field">Website ID<input name="siteId" required pattern="[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}" value={discoveredId} onChange={event => setDiscoveredId(event.target.value)} /></label>
-        <label className="field">Data model<select name="dataModel" value={discoveredModel} onChange={event => setDiscoveredModel(event.target.value)}><option value="auto">Detect selected website</option><option value="standard">Standard</option><option value="enhanced">Enhanced</option></select></label>
+        {guidedTarget ? <details className="field full"><summary>Enter website details manually</summary><div className="form-grid">
+          <label className="field">Website ID<input name="siteId" required pattern="[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}" value={discoveredId} onChange={event => setDiscoveredId(event.target.value)} /></label>
+          <label className="field">Data model<select name="dataModel" value={discoveredModel} onChange={event => setDiscoveredModel(event.target.value)}><option value="auto">Detect selected website</option><option value="standard">Standard</option><option value="enhanced">Enhanced</option></select></label>
+        </div></details> : <>
+          <label className="field">Website ID<input name="siteId" required pattern="[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}" value={discoveredId} onChange={event => setDiscoveredId(event.target.value)} /></label>
+          <label className="field">Data model<select name="dataModel" value={discoveredModel} onChange={event => setDiscoveredModel(event.target.value)}><option value="auto">Detect selected website</option><option value="standard">Standard</option><option value="enhanced">Enhanced</option></select></label>
+        </>}
         <label className="field full">Power Pages site URL<input name="siteUrl" type="url" required value={discoveredUrl} onChange={event => setDiscoveredUrl(event.target.value)} /><small>Enter the hostname if discovery cannot supply it.</small></label>
-        <label className="field full">Source collection<select value={sourceMode} onChange={event => setSourceMode(event.target.value)}>
-          <option value="download" disabled>Automatic download unavailable</option><option value="local">Use an existing website source directory</option></select>
-          <small>Acquire source separately using the appropriate traditional or SPA workflow; use original application source, not this audit kit.</small></label>
-        {sourceMode === "local" && <div className="field full">Dedicated website source directory
+        </div><div className="target-step" hidden={guidedTarget && targetStep !== 2}>
+        {!editingTarget && !guidedTarget && <label className="field full">How will you obtain the source?<select value={workspaceKind} onChange={event => {
+          setWorkspaceKind(event.target.value as typeof workspaceKind); setWorkspace(null); setSourceFiles([]);
+        }}><option value="upload">Upload a private copy (existing behavior)</option>
+          <option value="existing">Use an existing local working directory</option>
+          <option value="git">Clone a Git repository into a new directory</option>
+          <option value="site">Download a website into a new directory</option></select></label>}
+        {!editingTarget && workspaceKind !== "upload" && <div className="field full">
+          {guidedTarget && <p>{workspaceKind === "existing" ? "Using your existing local source." :
+            workspaceKind === "git" ? "Cloning a Git repository into a new directory." : "Downloading this website into a new directory."}</p>}
+          <label>Absolute working-directory path<input value={workspacePath} onChange={event => { setWorkspacePath(event.target.value); setWorkspace(null); }}
+            placeholder="C:\work\my-site" /></label>
+          {workspaceKind === "git" && <label>Git remote URL<input value={workspaceRemote} onChange={event => { setWorkspaceRemote(event.target.value); setWorkspace(null); }}
+            placeholder="https://example.com/team/site.git" /></label>}
+          {workspaceKind === "site" && <label>Website type<select value={workspaceSiteType} onChange={event => {
+            setWorkspaceSiteType(event.target.value as typeof workspaceSiteType); setWorkspace(null);
+          }}><option value="traditional">Traditional Power Pages website</option><option value="spa">Code site (SPA)</option></select></label>}
+          {guidedTarget && workspaceKind === "site" && <button type="button" disabled={!!busy} onClick={event => {
+            const form = new FormData(event.currentTarget.form!);
+            setLoginNotice("");
+            void run("Complete Power Platform CLI sign-in in the new window", async () => {
+              const result = await api("/auth/pac-login", z.object({ signedIn: z.boolean(), notice: z.string() }),
+                { confirmed: true, orgUrl: get(form, "orgUrl") });
+              setLoginNotice(result.notice);
+            });
+          }}>Sign in to Power Platform CLI</button>}
+          <small>{workspaceKind === "existing"
+            ? "Select the repository root or a dedicated folder. PortalScope initializes Git if no repository exists."
+            : "Enter a new directory path. PortalScope will not overwrite an existing folder."}
+            {workspaceKind === "site" && " Select a website and its data model above. Power Platform CLI must be installed and signed in separately; Azure CLI sign-in does not sign in PAC."}</small>
+          <div className="actions"><button type="button" disabled={!!busy || !workspacePath} onClick={event => {
+            const form = new FormData(event.currentTarget.form!);
+            void run("Preparing workspace", async () => {
+              const binding = JSON.stringify([get(form, "orgUrl"), get(form, "siteId"), get(form, "dataModel")]);
+              const payload = workspaceKind === "existing" ? { kind: "existing", directory: workspacePath } :
+                workspaceKind === "git" ? { kind: "git", directory: workspacePath, remote: workspaceRemote } :
+                  { kind: "site", directory: workspacePath, orgUrl: get(form, "orgUrl"), siteId: get(form, "siteId"),
+                    dataModel: get(form, "dataModel"), siteType: workspaceSiteType };
+              const result = await api("/workspaces", z.object({ directory: z.string(), notice: z.string() }), payload);
+              setWorkspace({ ...result, ...(workspaceKind === "site" ? { binding } : {}) });
+            });
+          }}>Prepare working directory</button></div>
+          {workspace && <p role="status"><strong>Ready: {workspace.directory}</strong> {workspace.notice}</p>}
+        </div>}
+        {sourceMode === "local" && (editingTarget || workspaceKind === "upload") && <div className="field full">Dedicated website source directory
           <div className="actions"><input aria-label="Selected source directory" value={sourceFiles.length ? sourceFolderName :
             editingTarget?.sourceMode === "local" && editingTarget.sourcePath ? "Current source will be kept" : sourceFolderName}
             placeholder="No source directory selected" readOnly />
@@ -757,13 +912,16 @@ export function App() {
             editingTarget?.sourceMode === "local" && editingTarget.sourcePath ? "The current source remains unless you select a replacement." :
               sourceFolderName ? "The selected folder has no source files PortalScope can analyze." :
                 "Choose the locally acquired website source folder. The selected files are sent only to this loopback cockpit."}</small>
-        </div>}
-      </div><details><summary>Optional view-version evidence</summary><div className="form-grid">
+        </div>}</div>
+      </div><details hidden={guidedTarget && targetStep !== 3}><summary>Optional view-version evidence</summary><div className="form-grid">
         <Field name="siteVersion" title="Site version" value={editingTarget?.siteVersion ?? ""} help="Only needed to approve UseFieldsFromView; e.g. 9.8.8.1." />
         <Field name="siteVersionEvidence" title="Version evidence" value={editingTarget?.siteVersionEvidence ?? ""} help="Describe where this version was observed." />
-      </div></details><div className="form-footer"><button type="button" onClick={() => setTargetModal(false)}>Cancel</button><button className="primary"
+      </div></details>{guidedTarget && targetStep === 3 && <p className="small muted">Website: {discoveredUrl}. Working directory: {workspace?.directory}. Analysis reads the website configuration and local source; it does not deploy changes.</p>}
+      <div className="form-footer"><button type="button" disabled={!!busy} onClick={() => setTargetModal(false)}>Cancel</button>
+        {guidedTarget && targetStep > 0 && <button type="button" disabled={!!busy} onClick={() => { setError(""); setTargetStep(step => step - 1); }}>Back</button>}
+        {guidedTarget && targetStep < 3 ? <button type="button" className="primary" disabled={!!busy} onClick={nextTargetStep}>Continue</button> : <button className="primary"
         disabled={!!busy || !targetFieldsValid() || sourceSelectionRequired || sourceMode !== "local" || (!!editingTarget && !!targetManagementLock(editingTarget))}>
-        <Icon name={editingTarget ? "settings" : "radar"} />{editingTarget ? "Save target" : "Connect & analyze"}</button></div></form>
+        <Icon name={editingTarget ? "settings" : "radar"} />{editingTarget ? "Save target" : "Connect & analyze"}</button>}</div></form>
     </Modal>
 
     <Modal open={!!deletingTarget} title="Delete target and associated data" close={() => {

@@ -77,7 +77,13 @@ export class Store {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
       throw error;
     }
-    return JSON.parse(text) as unknown;
+    try { return JSON.parse(text) as unknown; }
+    catch (error) {
+      if (error instanceof SyntaxError && !name.startsWith(`missions${sep}`)) {
+        throw new Error(`The local ${name} record is damaged or incomplete. Stop PortalScope and restore the record from a trusted backup; do not delete it without preserving a copy.`);
+      }
+      throw error;
+    }
   }
   private async write(name: string, value: unknown): Promise<void> {
     const filename = join(this.directory, name);

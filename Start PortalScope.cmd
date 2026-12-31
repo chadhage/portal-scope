@@ -30,6 +30,11 @@ if errorlevel 1 goto :failed
 set "PORTALSCOPE_PS_POLICY=-ExecutionPolicy RemoteSigned"
 
 :bootstrap
+powershell.exe -NoProfile %PORTALSCOPE_PS_POLICY% -Command "$ErrorActionPreference='Stop'; Import-Module -Assembly ([Reflection.Assembly]::LoadWithPartialName('Microsoft.PowerShell.Security')); if ((Get-ExecutionPolicy) -eq 'RemoteSigned') { Unblock-File -LiteralPath 'tools\bootstrap.ps1' }"
+if errorlevel 1 (
+    echo Could not unblock the bootstrap script. Check file permissions and your organization's policies.
+    goto :failed
+)
 if /i "%~1"=="--check" (
         powershell.exe -NoProfile %PORTALSCOPE_PS_POLICY% -File "tools\bootstrap.ps1" -CheckOnly
 ) else (

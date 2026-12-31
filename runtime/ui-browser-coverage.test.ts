@@ -5,6 +5,7 @@ import { extname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { chromium, expect } from "@playwright/test";
+import { z } from "zod";
 import { inventory, scan, setFields } from "../fixtures/factory.ts";
 import { startCockpit } from "../cockpit/server.ts";
 import type { DiscoveryResult } from "../cockpit/collect.ts";
@@ -27,6 +28,7 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     sourceMode: "local", sourcePath: "C:\\fixture", credential: "azure-cli", monitorMinutes: 0,
     createdAt: "2026-01-01T00:00:00.000Z",
   };
+  let loginSucceeds = false;
   const editableTarget: Target = {
     ...target, id: "10000000-0000-4000-8000-000000000002", name: "Editable fixture",
     siteId: "20000000-0000-4000-8000-000000000003", siteUrl: "https://editable.powerappsportals.com",
@@ -121,6 +123,7 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       }
       if (url.pathname === "/api/source-imports" && req.method === "POST") return reply(201, { id: sourceImportId });
       if (url.pathname === `/api/source-imports/${sourceImportId}` && req.method === "PUT") return reply(201, { uploaded: true });
+      if (url.pathname === "/api/workspaces" && req.method === "POST") return reply(201, { directory: "C:\\work\\fixture", notice: "Fixture workspace." });
       if (url.pathname === "/api/targets" && req.method === "POST") return reply(201, target);
       const managedTarget = /^\/api\/targets\/([a-f0-9-]+)$/.exec(url.pathname);
       if (managedTarget && req.method === "PUT") {
@@ -145,6 +148,27 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
         if (mission.status === "CANCELLED") mission = { ...mission, status: "READY", phase: "approve" };
         return reply(202, mission);
       }
+      const localAction = new RegExp(`^/api/missions/${mission.id}/local/(review|apply|verify|complete|commit|remotes|push)$`).exec(url.pathname);
+      if (localAction) {
+        const action = localAction[1];
+        if (action === "remotes") return reply(200, { remotes: ["origin"] });
+        const input = z.object({ confirmed: z.literal(true) }).passthrough().parse(body);
+        const local: NonNullable<Mission["local"]> = mission.local ?? { state: "REVIEWING", reviews: [], files: [] };
+        if (action === "review") {
+          const review = z.object({ settingId: z.string(), planHash: z.string(), columns: z.array(z.string()) }).parse(input);
+          local.reviews = [{ ...review, reviewedAt: target.createdAt }];
+        } else if (action === "apply") {
+          local.state = "APPLIED";
+          local.files = [{ path: "setting.yml", beforeHash: "a".repeat(64), afterHash: "b".repeat(64),
+            settingId: plan.changes[0]!.settingId, name: plan.changes[0]!.name, value: plan.changes[0]!.after, cleanBefore: true }];
+          local.sourceHashAfter = "c".repeat(64);
+        } else if (action === "verify") local.verifiedAt = target.createdAt;
+        else if (action === "commit") local.commit = "d".repeat(40);
+        else if (action === "push") local.pushedAt = target.createdAt;
+        else if (action === "complete") local.completedAt = target.createdAt;
+        mission = { ...mission, local };
+        return reply(200, mission);
+      }
       if (url.pathname === `/api/missions/${mission.id}`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/resolve`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/approve`) {
@@ -167,7 +191,10 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
       if (url.pathname === `/api/missions/${mission.id}/verify`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/external-verify`) return reply(200, mission);
       if (url.pathname === `/api/missions/${mission.id}/snippet`) return reply(200, { file: "synthetic.js", firstLine: 1, text: "fixture source", hash: "a".repeat(64) });
-      if (url.pathname === "/api/sites") return reply(200, { sites: [{ id: target.siteId, name: "Discovered fixture", dataModel: "standard", siteUrl: target.siteUrl }] });
+      if (url.pathname === "/api/sites") return reply(200, { sites: [
+        { id: target.siteId, name: "Discovered fixture", dataModel: "standard", siteUrl: target.siteUrl },
+        { id: administrativeSiteId, name: "Enhanced fixture", dataModel: "enhanced" },
+      ] });
       if (url.pathname === `/api/targets/${target.id}/watch`) {
         if (typeof body !== "object" || body === null || !("minutes" in body) || typeof body.minutes !== "number") {
           return reply(400, { error: "Expected numeric watch interval" });
@@ -183,7 +210,10 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
         const journey = { ...parsed.data, id: "50000000-0000-4000-8000-000000000001", targetId: target.id };
         journeys = [journey]; return reply(200, journey);
       }
-      if (url.pathname === "/api/auth/login") return reply(500, { error: "Fixture sign-in failed" });
+      if (url.pathname === "/api/auth/login") return loginSucceeds
+        ? reply(200, { signedIn: true, notice: "Fixture sign-in completed." })
+        : reply(500, { error: "Fixture sign-in failed" });
+      if (url.pathname === "/api/auth/pac-login") return reply(200, { signedIn: true, notice: "Fixture PAC sign-in completed." });
       return reply(404, { error: `Unexpected fixture request: ${url.pathname}` });
     }
     const path = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -244,14 +274,52 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     const connection = page.getByRole("dialog", { name: "Connect and analyze a website" });
     await connection.getByLabel("Dataverse organization URL").fill(target.orgUrl);
     await connection.getByRole("button", { name: "Discover websites" }).click();
-    await connection.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+    const discoveredWebsite = connection.getByLabel("Discovered website");
+    await discoveredWebsite.focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(discoveredWebsite).toHaveValue(`${target.siteId}:standard`);
     await expect(connection.getByLabel("Website ID")).toHaveValue(target.siteId);
     await expect(connection.getByLabel("Power Pages site URL")).toHaveValue(target.siteUrl);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(discoveredWebsite).toHaveValue(`${administrativeSiteId}:enhanced`);
+    await expect(connection.getByLabel("Website ID")).toHaveValue(administrativeSiteId);
+    await expect(connection.getByLabel("Data model")).toHaveValue("enhanced");
+    await expect(connection.getByLabel("Power Pages site URL")).toHaveValue("");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(discoveredWebsite).toHaveValue(`${target.siteId}:standard`);
+    await expect(connection.getByLabel("Website ID")).toHaveValue(target.siteId);
+    await expect(connection.getByLabel("Data model")).toHaveValue("standard");
+    await expect(connection.getByLabel("Power Pages site URL")).toHaveValue(target.siteUrl);
     await connection.getByLabel("Target label").fill(target.name);
-    await connection.locator('input[webkitdirectory]').setInputFiles(sourceDirectory);
+    await connection.getByLabel("How will you obtain the source?").selectOption("site");
+    await connection.getByRole("button", { name: "Sign in to Power Platform CLI" }).click();
+    await expect(connection.getByText("Fixture PAC sign-in completed.")).toBeVisible();
+    assert.deepEqual(requests.find(r => r.path === "/api/auth/pac-login")?.body, { confirmed: true, orgUrl: target.orgUrl });
+    await connection.getByLabel("How will you obtain the source?").selectOption("existing");
+    await connection.getByLabel("Absolute working-directory path").fill("C:\\work\\fixture");
+    await connection.getByRole("button", { name: "Prepare working directory" }).click();
+    await expect(connection.getByText(/Fixture workspace/)).toBeVisible();
+    assert.deepEqual(requests.find(r => r.path === "/api/workspaces")?.body, { kind: "existing", directory: "C:\\work\\fixture" });
     await connection.getByRole("button", { name: "Connect & analyze" }).click();
     await expect(connection).not.toBeVisible();
     assert.deepEqual(requests.find(r => r.path === "/api/targets")?.body, {
+      name: target.name, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId, environment: "uat",
+      dataModel: "standard", sourceMode: "local", sourcePath: "C:\\work\\fixture", credential: "azure-cli", monitorMinutes: 0,
+    });
+    await page.getByRole("button", { name: "Connect website", exact: true }).click();
+    await connection.getByLabel("Dataverse organization URL").fill(target.orgUrl);
+    await connection.getByRole("button", { name: "Discover websites" }).click();
+    await connection.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+    await connection.getByLabel("Target label").fill(target.name);
+    await connection.getByLabel("How will you obtain the source?").selectOption("upload");
+    await connection.locator('input[webkitdirectory]').setInputFiles(sourceDirectory);
+    await connection.getByRole("button", { name: "Connect & analyze" }).click();
+    await expect(connection).not.toBeVisible();
+    assert.deepEqual(requests.filter(r => r.path === "/api/targets").at(-1)?.body, {
       name: target.name, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId, environment: "uat",
       dataModel: "standard", sourceMode: "local", sourceImportId, credential: "azure-cli", monitorMinutes: 0,
     });
@@ -324,6 +392,9 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await page.getByRole("button", { name: "Sign in to Azure CLI" }).click();
     await expect(page.getByRole("alert")).toContainText("Fixture sign-in failed");
     await page.getByRole("button", { name: "Dismiss error" }).click();
+    loginSucceeds = true;
+    await page.getByRole("button", { name: "Sign in to Azure CLI" }).click();
+    await expect(page.getByRole("status")).toContainText("Fixture sign-in completed.");
     await page.getByRole("button", { name: "Add role session" }).click();
     const session = page.getByRole("dialog", { name: "Create a private verification session" });
     await session.getByLabel("Profile label").fill(profile.name);
@@ -394,6 +465,30 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await guidedSwitch.click();
     await expect(guidedSwitch).toHaveAttribute("aria-pressed", "true");
     await expect(advancedSwitch).toHaveAttribute("aria-pressed", "false");
+    const savedMission = mission;
+    mission = { ...mission, mode: "live", status: "READY", phase: "approve", plan };
+    await expect(page.getByRole("heading", { name: "Review the Web API wildcard" })).toBeVisible();
+    const settingReview = page.locator("form").filter({ has: page.getByRole("heading", { name: /Webapi\/fixture_order\/fields/ }) });
+    await settingReview.getByLabel("I reviewed the selected columns and understand the coverage limits.").check();
+    await settingReview.getByRole("button", { name: "Save review" }).click();
+    await expect(settingReview).toContainText("REVIEWED");
+    await page.getByLabel("I approve these local file changes; this does not deploy them.").check();
+    await page.getByRole("button", { name: "Apply changes locally" }).click();
+    await expect(page.getByText(/setting.yml: Webapi/)).toBeVisible();
+    await page.getByRole("button", { name: "Verify local files" }).click();
+    await expect(page.getByText(/Local files verified/)).toBeVisible();
+    await page.getByLabel("I reviewed the files and want to commit them.").check();
+    await page.getByRole("button", { name: "Commit changes" }).click();
+    await expect(page.getByText(/Commit:/)).toBeVisible();
+    await page.getByRole("button", { name: "Find Git remotes" }).click();
+    await page.getByLabel("I confirm this push to the selected remote.").check();
+    await page.getByRole("button", { name: "Push changes" }).click();
+    await expect(page.getByText(/Push recorded/)).toBeVisible();
+    await page.getByLabel("I declare my local review complete; deployment and runtime coverage are not implied.").check();
+    await page.getByRole("button", { name: "Declare done" }).click();
+    await expect(page.getByText(/Local completion declared/)).toBeVisible();
+    mission = savedMission;
+    await page.getByRole("button", { name: "Open the optional decision guide" }).click();
     await expect(heading("Is your site affected by the Web API wildcard change?")).toBeVisible();
     await expect(evidenceStrip).toContainText("Fixture website");
     await expect(evidenceStrip).toContainText("prod");
@@ -485,11 +580,94 @@ test("isolated browser workflows and source-mapped V8 coverage", { timeout: 120_
     await page.getByRole("button", { name: "Connect a website", exact: true }).click();
     const connectDialog = page.getByRole("dialog", { name: "Connect and analyze a website" });
     await expect(connectDialog).toBeVisible();
-    await connectDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(connectDialog.getByText("Step 1 of 4")).toBeVisible();
+    await expect(connectDialog.getByLabel("Target label")).not.toBeVisible();
+    await expect(connectDialog.getByRole("button", { name: "Discover websites" })).not.toBeVisible();
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByRole("alert")).toContainText("valid Dataverse organization URL");
+    await connectDialog.getByLabel("Dataverse organization URL").fill(target.orgUrl);
+    await connectDialog.getByRole("button", { name: "Sign in to Azure CLI" }).click();
+    await expect(connectDialog.getByText("Fixture sign-in completed.")).toBeVisible();
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByRole("heading", { name: "Choose your website" })).toBeFocused();
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByRole("alert")).toContainText("Select a website");
+    await connectDialog.getByRole("button", { name: "Discover websites" }).click();
+    await connectDialog.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+    await connectDialog.getByRole("button", { name: "Back" }).click();
+    await connectDialog.getByLabel("Dataverse organization URL").fill("https://other.crm.dynamics.com");
+    await connectDialog.getByLabel("Dataverse organization URL").fill(target.orgUrl);
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByLabel("Discovered website")).toHaveCount(0);
+    await connectDialog.getByRole("button", { name: "Discover websites" }).click();
+    await connectDialog.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByText("Step 3 of 4")).toBeVisible();
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByRole("alert")).toContainText("Prepare the working directory");
+    await connectDialog.getByLabel("Absolute working-directory path").fill("C:\\work\\fixture");
+    await connectDialog.getByRole("button", { name: "Prepare working directory" }).click();
+    await expect(connectDialog.getByText(/Fixture workspace/)).toBeVisible();
+    await connectDialog.getByRole("button", { name: "Continue" }).click();
+    await expect(connectDialog.getByText("Step 4 of 4")).toBeVisible();
+    await expect(connectDialog.getByText(/does not deploy changes/)).toBeVisible();
+    await connectDialog.getByLabel("Target label").fill(target.name);
+    await expect(connectDialog.getByRole("button", { name: "Connect & analyze" })).toBeDisabled();
+    await connectDialog.getByLabel("Environment", { exact: true }).selectOption("uat");
+    await connectDialog.getByRole("button", { name: "Connect & analyze" }).click();
     await expect(connectDialog).not.toBeVisible();
+    assert.deepEqual(requests.filter(r => r.path === "/api/targets").at(-1)?.body, {
+      name: target.name, orgUrl: target.orgUrl, siteUrl: target.siteUrl, siteId: target.siteId, environment: "uat",
+      dataModel: "standard", sourceMode: "local", sourcePath: "C:\\work\\fixture", credential: "azure-cli", monitorMinutes: 0,
+    });
+    await page.getByRole("button", { name: "Workspace workflow" }).click();
+    await page.getByRole("button", { name: "Choose different source" }).click();
+    for (const kind of ["git", "site"] as const) {
+      await page.getByRole("button", { name: kind === "git" ? "Clone a Git repository" : "Download from Power Pages" }).click();
+      await connectDialog.getByLabel("Dataverse organization URL").fill(target.orgUrl);
+      await connectDialog.getByRole("button", { name: "Continue" }).click();
+      if (kind === "git") {
+        await connectDialog.getByRole("button", { name: "Discover websites" }).click();
+        await connectDialog.getByLabel("Discovered website").selectOption(`${target.siteId}:standard`);
+      } else {
+        await connectDialog.getByText("Enter website details manually").click();
+        await connectDialog.getByLabel("Website ID").fill(target.siteId);
+        await connectDialog.getByLabel("Power Pages site URL").fill(target.siteUrl);
+        await connectDialog.getByRole("button", { name: "Continue" }).click();
+        await expect(connectDialog.getByRole("alert")).toContainText("data model");
+        await connectDialog.getByLabel("Data model").selectOption("standard");
+      }
+      await connectDialog.getByRole("button", { name: "Continue" }).click();
+      await connectDialog.getByLabel("Absolute working-directory path").fill("C:\\work\\fixture");
+      if (kind === "git") await connectDialog.getByLabel("Git remote URL").fill("https://example.com/team/site.git");
+      else {
+        await connectDialog.getByRole("button", { name: "Sign in to Power Platform CLI" }).click();
+        await expect(connectDialog.getByText("Fixture PAC sign-in completed.")).toBeVisible();
+      }
+      await connectDialog.getByRole("button", { name: "Prepare working directory" }).click();
+      await expect(connectDialog.getByText(/Fixture workspace/)).toBeVisible();
+      const prepared = requests.filter(r => r.path === "/api/workspaces").at(-1)?.body;
+      assert.deepEqual(prepared, kind === "git"
+        ? { kind, directory: "C:\\work\\fixture", remote: "https://example.com/team/site.git" }
+        : { kind, directory: "C:\\work\\fixture", orgUrl: target.orgUrl, siteId: target.siteId, dataModel: "standard", siteType: "traditional" });
+      await connectDialog.getByRole("button", { name: "Back" }).click();
+      if (kind === "site") {
+        await expect(connectDialog.getByLabel("Website ID")).toHaveValue(target.siteId);
+        await connectDialog.getByRole("button", { name: "Discover websites" }).click();
+        await connectDialog.getByLabel("Discovered website").selectOption(`${administrativeSiteId}:enhanced`);
+      } else await expect(connectDialog.getByLabel("Discovered website")).toHaveValue(`${target.siteId}:standard`);
+      await connectDialog.getByRole("button", { name: "Continue" }).click();
+      if (kind === "site") {
+        await connectDialog.getByLabel("Power Pages site URL").fill(target.siteUrl);
+        await connectDialog.getByRole("button", { name: "Continue" }).click();
+      }
+      await expect(connectDialog.getByText(/Fixture workspace/)).toHaveCount(kind === "git" ? 1 : 0);
+      await connectDialog.getByRole("button", { name: "Cancel" }).click();
+    }
     await advancedSwitch.click();
     await page.getByRole("button", { name: "Launch guided mode" }).click();
     await expect(guidedSwitch).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Open the optional decision guide" }).click();
     await expect(heading("Is your site affected by the Web API wildcard change?")).toBeVisible();
     await page.getByRole("button", { name: "Lock cockpit" }).click();
     await expect(page.getByRole("heading", { name: "Unlock your local cockpit" })).toBeVisible();

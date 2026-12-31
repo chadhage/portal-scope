@@ -362,6 +362,8 @@ dialog::backdrop { background: var(--scrim); }
 .dialog-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 16px 24px; background: var(--surface); }
 .dialog-body { padding: 20px 24px; min-height: 0; overflow: auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.target-step { display: contents; }
+.target-step[hidden] { display: none; }
 .field { display: grid; gap: 4px; min-width: 0; }
 .field > :where(input, select, textarea) { font-weight: 400; }
 .field.full { grid-column: 1 / -1; }

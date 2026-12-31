@@ -33,7 +33,7 @@ export function reviewCalls(scan: Scan, resolutions: Resolution[], target: Targe
   for (const resolution of resolutions) {
     const call = reviewed.calls.find(row => row.id === resolution.callId);
     if (!call || call.sourceHash !== resolution.sourceHash) throw new Error("A source-bound review is stale or references an unknown call.");
-    if (call.reasons.some(reason => /^(?:Script syntax is not completely parseable|Unclosed HTML script block|External script dependency is not linked)/.test(reason))) {
+    if (call.reasons.some(reason => /^(?:Script syntax is not completely parseable|Unclosed HTML script block|External script dependency is not linked|Inline HTML event handlers are not analyzed|Source exceeds the 256 KiB safe per-file analysis limit|Source nesting exceeds the scanner's safe analysis limit)/.test(reason))) {
       throw new Error("Incomplete source coverage cannot be resolved as an individual request; correct or include the source.");
     }
     if (resolution.kind === "out-of-scope") {

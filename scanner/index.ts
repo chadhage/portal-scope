@@ -1130,11 +1130,30 @@ function regions(source: string, file: string): { regions: Region[]; comments: S
       masked.slice(comment.end);
   }
   const html = (!/\.(?:[cm]?[jt]sx?)$/i.test(file) && scriptCount > 0) ||
-    /^\s*<(?:!doctype|html|head|body|script|a|div|span|form|button|input|link|meta)\b/i.test(masked);
+    /^\s*<(?:!doctype|html|head|body|script|a|div|span|form|button|input|link|meta)\b/i.test(masked) ||
+    (/\.(?:html|liquid)$/i.test(file) && /^\s*<[a-z][\w:-]*(?=[\s/>])/i.test(masked));
   return { regions: html ? scripts : [{ start: 0, end: source.length, text: source }], comments: html ? comments : [], html };
 }
 
 export function scanText(file: string, source: string, tables: Table[]): CallSite[] {
+  const incomplete = (reason: string): CallSite[] => [{
+    id: `${file}:1:limit`, file, line: 1, sourceHash: createHash("sha256").update(source).digest("hex"),
+    status: "UNRESOLVED", columns: {}, uses: [], responsePaths: [], reasons: [reason],
+  }];
+  if (Buffer.byteLength(source, "utf8") > 256 * 1024) {
+    return incomplete("Source exceeds the 256 KiB safe per-file analysis limit; split it or review it outside PortalScope.");
+  }
+  try {
+    return scanTextBounded(file, source, tables);
+  } catch (error) {
+    if (error instanceof RangeError && /call stack/i.test(error.message)) {
+      return incomplete("Source nesting exceeds the scanner's safe analysis limit; simplify it or review it outside PortalScope.");
+    }
+    throw error;
+  }
+}
+
+function scanTextBounded(file: string, source: string, tables: Table[]): CallSite[] {
   const sourceHash = createHash("sha256").update(source).digest("hex");
   const calls: { offset: number; call: CallSite }[] = [];
   const covered: Span[] = [];
@@ -1237,6 +1256,13 @@ export function scanText(file: string, source: string, tables: Table[]): CallSit
     }
   });
   if (extracted.html) {
+    const tags = /<[a-z][\w:-]*\b(?:"[^"]*"|'[^']*'|[^'">])*?>/gi;
+    let tag: RegExpExecArray | null;
+    while ((tag = tags.exec(source))) {
+      if (ignored.some(span => tag!.index >= span.start && tag!.index < span.end) ||
+          extracted.regions.some(region => tag!.index >= region.start && tag!.index < region.end)) continue;
+      if (/\son[a-z][\w-]*\s*=/i.test(tag[0])) gap(tag.index, "Inline HTML event handlers are not analyzed; inspect and include their behavior.");
+    }
     const externalScripts = /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/gi;
     let script: RegExpExecArray | null;
     while ((script = externalScripts.exec(source))) {

@@ -8,7 +8,7 @@ These are local synthetic tests, not platform qualification, completeness percen
 
 | Hint / classification | Required operator action | Local evidence |
 |---|---|---|
-| `site.website.yml` / traditional-export | Independently obtain the correct traditional export using an authorized, site-appropriate PAC workflow; preserve configuration and release evidence | `tests/source-provenance.test.ts`, G01 |
+| `site.website.yml` / traditional-export | Obtain the correct traditional export using an authorized PAC workflow, including the connection dialog's new-directory download; preserve configuration and release evidence | `tests/source-provenance.test.ts`, G01 |
 | `package.json` plus `src/*.ts(x)` / spa-project | Obtain original project, dependency lockfile and reproducible build instructions; independently link assets/build/release, and solution/deployment run if applicable | G01 |
 | `dist/*.js`, no original-project hints / compiled-only | Request original source; compiled assets are insufficient | G01 |
 | Missing or conflicting hints / unknown | Identify site type with its owner; do not infer identity | G01 |
@@ -17,15 +17,19 @@ Classification of a SPA project does **not** mean framework/template/interproced
 
 For the local cockpit, acquire the source independently, then use **Connect and analyze a website → Use an existing website source directory → Browse…** to select its dedicated local folder. The browser transfers selected files over the authenticated loopback connection into private cockpit state; the cockpit does not retrieve source from the Power Pages server. The connect action remains disabled until required connection fields are valid and a non-empty source selection is made. Hidden files/directories, known dependency/build/auth/test folders and test/spec files are skipped in the picker. Uploads are limited to 5 MiB per file, 5,000 files and 100 MiB total. These are intake bounds, not evidence that the submitted directory is complete; review exclusions and bind the acquired source independently to the deployed release.
 
+Local imports accept parentheses within path components, including traditional export names such as `web-link-set(default)`. Path validation still rejects hidden names, traversal, reserved Windows names and other prohibited characters.
+
 ## Manifest and freshness
 
 `readSource` returns `SourceScan extends Scan` with `manifest: SourceManifestEntry[]`. Each entry contains relative `path`, `disposition` and a hex SHA-256 `fingerprint`. The aggregate `sourceHash` covers the sorted manifest, not just supported script files. `files` remains the analyzed-file list.
 
-* Analyzed and unsupported ordinary files up to 5 MB are fingerprinted from their bytes; no file bodies enter the manifest. Unsupported additions, edits and removals change the aggregate. Unknown extensions remain explicit errors, including potentially harmless assets and package metadata: review or choose a narrower dedicated source root rather than silently ignoring them.
+* Ordinary files up to 5 MB are fingerprinted from their bytes; no file bodies enter the manifest. Common image, font and PDF assets, CSS, Markdown, JSON and `.gitignore` are fingerprinted as excluded files, not analyzed as program source. Text files in that group containing recognizable API, script or Liquid markers block analysis. This heuristic does not establish that configuration, CSS or JSON cannot influence runtime behavior; review such dependencies and external callers independently. Unknown extensions still block analysis.
 * `.env*` and test/spec files are excluded with fingerprints of size, modification and change timestamps, not secret values. Oversized files use the same metadata strategy and produce an error. This detects ordinary changes, not malicious timestamp restoration or filesystem races.
 * Dependency/build/auth/test trees (`node_modules`, `.git`, `dist`, `build`, `coverage`, `.auth`, `.cockpit`, `tests`, `__tests__`, `test-results`, `playwright-report`) and `.env*` directories are listed as `excluded-tree`, never traversed or content-hashed (including dependency junctions). **Changes inside these declared boundaries are not freshness-covered.** Acquire original source and independent artifact hashes; do not put custom production source in these directories.
 * Symlinks are listed, never followed, and produce errors. Link-target contents are not covered. Review them separately.
+* Files named exactly `.portalscope-<UUID>.tmp` are reserved for interrupted local writes and omitted from the source manifest. They are never automatically deleted; inspect and remove abandoned files after confirming no application is running. Do not store site source under this reserved name.
 * Limits remain bounded: 5,000 analyzed files, 10,000 manifest entries, 5 MB per content-hashed file, 100 MB total content-hashed input.
+* Script and YAML files over 256 KiB and source whose nesting exceeds the scanner's safe limit block completion as incomplete analysis. Split the source into smaller files or use another reviewed analysis process; these limits must not be resolved as individual caller reviews.
 * `sourceUnchanged` requires equal aggregate hash **and zero current scan errors**. Existing unsupported input therefore cannot become fresh/accepted merely by staying unchanged. Scanner unresolved calls still require their own gates; freshness alone is not caller completeness.
 * G02 in `tests/source-provenance.test.ts` exercises omission changes, secret exclusion, oversized input and dependency boundaries. Old supported-file-only hashes intentionally become stale on rescan.
 

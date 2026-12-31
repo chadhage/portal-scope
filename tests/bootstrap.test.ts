@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -70,6 +70,40 @@ test("launcher preserves an explicitly configured restrictive PowerShell policy"
     assert.equal(result.status, 1, result.error?.message);
     assert.match(result.stdout + result.stderr, /not\s+digitally\s+signed|running scripts is disabled/);
     assert.doesNotMatch(result.stdout, /Downloading Node\.js|Installing locked npm dependencies/);
+  });
+
+test("launcher unblocks only its bootstrap script under RemoteSigned",
+  { skip: process.platform !== "win32" }, async t => {
+    const policy = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference='Stop'; Import-Module -Assembly ([Reflection.Assembly]::LoadWithPartialName('Microsoft.PowerShell.Security')); if ((Get-ExecutionPolicy) -eq 'RemoteSigned' -or @(Get-ExecutionPolicy -List | Where-Object { $_.ExecutionPolicy -ne 'Undefined' }).Count -eq 0) { exit 0 } else { exit 1 }"]);
+    if (policy.status !== 0) {
+      t.skip("The configured PowerShell policy does not permit unsigned local scripts.");
+      return;
+    }
+
+    const directory = await mkdtemp(join(tmpdir(), "portal scope launcher-"));
+    try {
+      await mkdir(join(directory, "tools"));
+      await copyFile(resolve("Start PortalScope.cmd"), join(directory, "Start PortalScope.cmd"));
+      const bootstrap = join(directory, "tools", "bootstrap.ps1");
+      const other = join(directory, "tools", "other.ps1");
+      await writeFile(bootstrap, "param([switch]$CheckOnly)\r\nif (!$CheckOnly) { exit 1 }\r\nWrite-Host 'fixture bootstrap ran'\r\n");
+      await writeFile(other, "Write-Host 'not run'\r\n");
+      await writeFile(join(directory, "tools", "setup.mjs"), "");
+      const mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+      await writeFile(`${bootstrap}:Zone.Identifier`, mark);
+      await writeFile(`${other}:Zone.Identifier`, mark);
+
+      const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", '""Start PortalScope.cmd" --check"'], {
+        cwd: directory, encoding: "utf8", timeout: 30000, windowsVerbatimArguments: true,
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr || result.error?.message);
+      assert.match(result.stdout, /fixture bootstrap ran/);
+      await assert.rejects(readFile(`${bootstrap}:Zone.Identifier`), { code: "ENOENT" });
+      assert.equal(await readFile(`${other}:Zone.Identifier`, "utf8"), mark);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
 const archiveFixture = `

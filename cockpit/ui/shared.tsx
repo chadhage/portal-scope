@@ -16,7 +16,7 @@ export async function api<T>(path: string, schema: z.ZodType<T>, payload?: unkno
     method,
     headers: { Authorization: `Bearer ${sessionStorage.getItem(keyName) ?? ""}`, ...(payload !== undefined ? { "Content-Type": "application/json" } : {}) },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
-    signal: AbortSignal.timeout(path === "/auth/login" || path === "/discovery-snapshots" ? 200000 : 90000),
+    signal: AbortSignal.timeout(path === "/workspaces" ? 500000 : ["/auth/login", "/auth/pac-login", "/discovery-snapshots"].includes(path) ? 200000 : 90000),
   });
   const value: unknown = await response.json();
   if (!response.ok) {

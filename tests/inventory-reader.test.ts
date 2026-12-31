@@ -101,6 +101,24 @@ test("reader rejects denied malformed repeated and off-origin later pages instea
   }
 });
 
+test("reader retries short throttles and bounds pagination without returning partial results", async () => {
+  let requests = 0;
+  const throttled = new ReadOnlyDataverseClient(orgUrl, credential, transport(() => {
+    requests++;
+    return requests === 1 ? new Response(null, { status: 429, headers: { "Retry-After": "0" } }) : Response.json({ value: [{ id: "ok" }] });
+  }));
+  assert.deepEqual(await throttled.list("rows"), [{ id: "ok" }]);
+  assert.equal(requests, 2);
+  const longDelay = new ReadOnlyDataverseClient(orgUrl, credential, transport(() =>
+    new Response(null, { status: 429, headers: { "Retry-After": "120" } })));
+  await assert.rejects(longDelay.list("rows"), /retry after 120 seconds/i);
+  requests = 0;
+  const pages = new ReadOnlyDataverseClient(orgUrl, credential, transport(() =>
+    Response.json({ value: [], "@odata.nextLink": `?$skiptoken=${++requests}` })));
+  await assert.rejects(pages.list("rows"), /1000-page safety limit.*incomplete/i);
+  assert.equal(requests, 1000);
+});
+
 test("reader rejects unsafe organization and request URLs before requesting credentials", async () => {
   for (const org of ["not a url", "http://org.example.invalid", "https://user:password@org.example.invalid"]) {
     assert.throws(() => new ReadOnlyDataverseClient(org, credential), /HTTPS URL/);
@@ -130,6 +148,24 @@ test("reader reports credential, network, invalid JSON and unsafe final response
     return response;
   }));
   await assert.rejects(redirected.list("rows"), /unsafe response origin or path/);
+});
+
+test("discovery provides strategy-specific credential guidance without exposing credential errors", async () => {
+  const failing = { getToken: async () => { throw new Error("private credential details"); } };
+  for (const [strategy, guidance] of [
+    ["azure-cli", /Azure CLI session used by PortalScope/],
+    ["default", /configured default Azure credential/],
+  ] as const) {
+    await assert.rejects(discoverSites({ orgUrl, credential: strategy }, failing, transport(() => {
+      throw new Error("Transport must not be called");
+    })), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /credential acquisition failed/);
+      assert.match(error.message, guidance);
+      assert.doesNotMatch(error.message, /private credential details/);
+      return true;
+    });
+  }
 });
 
 test("discovery reads paginated mixed models using injected mock transport only", async () => {

@@ -38,7 +38,7 @@ export function ScopeDiscovery({ busy, run, inventory, snapshots, selectedSnapsh
     <div className="form-grid">
       <label className="field">Credential strategy
         <select aria-label="Discovery credential strategy" value={credential} onChange={event => setCredential(event.target.value === "default" ? "default" : "azure-cli")}>
-          <option value="azure-cli">Private Azure CLI profile</option>
+          <option value="azure-cli">Azure CLI session</option>
           <option value="default">Configured default Azure credential</option>
         </select>
       </label>

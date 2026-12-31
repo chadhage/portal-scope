@@ -12,6 +12,8 @@ import { sendReport } from "./report.ts";
 import { capabilities, sha256, toolPath } from "./source.ts";
 import { discoverSites } from "./collect.ts";
 import type { DiscoveryResult } from "./collect.ts";
+import { prepareWorkspace, workspaceInputSchema } from "./workspace.ts";
+import { applyLocal, commitLocal, completeLocal, gitRemotes, pushLocal, reviewLocal, verifyLocal } from "./local-workflow.ts";
 import { Store, defaultDataDirectory } from "./store.ts";
 import {
   externalDeclarationInputSchema, handoffApprovalInputSchema, journeySchema, monitorSchema,
@@ -58,11 +60,11 @@ export async function runningCockpit(directory: string): Promise<{ origin: strin
   let value: unknown;
   try { value = JSON.parse(text) as unknown; }
   catch (error) {
-    if (error instanceof SyntaxError) throw new Error("The private launch record is invalid. Stop and restart the instance from its launcher.");
+    if (error instanceof SyntaxError) throw new Error("The private server.lock record is damaged. Stop all PortalScope instances, preserve a copy of the record, then remove server.lock from the private data directory and restart.");
     throw error;
   }
   const identity = lockSchema.safeParse(value);
-  if (!identity.success) throw new Error("The private launch record is invalid. Stop and restart the instance from its launcher.");
+  if (!identity.success) throw new Error("The private server.lock record is invalid. Stop all PortalScope instances, preserve a copy of the record, then remove server.lock from the private data directory and restart.");
   try { process.kill(identity.data.pid, 0); }
   catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ESRCH") return undefined;
@@ -90,7 +92,12 @@ async function lock(directory: string) {
   try { await writeFile(path, content, { flag: "wx", mode: 0o600 }); }
   catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    const previous = lockSchema.parse(JSON.parse(await readFile(path, "utf8")) as unknown);
+    let previous: z.infer<typeof lockSchema>;
+    try { previous = lockSchema.parse(JSON.parse(await readFile(path, "utf8")) as unknown); }
+    catch (parseError) {
+      if (!(parseError instanceof SyntaxError || parseError instanceof z.ZodError)) throw parseError;
+      throw new Error("The private server.lock record is damaged. Stop all PortalScope instances, preserve a copy of the record, then remove server.lock from the private data directory and restart.");
+    }
     let stale = false;
     try { process.kill(previous.pid, 0); }
     catch (probe) {
@@ -98,7 +105,7 @@ async function lock(directory: string) {
       stale = true;
     }
     if (!stale) {
-      throw new Error("A cockpit already owns this data directory. Use npm run kit -- open with the same --data-dir to reopen it.");
+      throw new Error("A cockpit already owns this data directory: a process with the recorded PID is running. Use npm run kit -- open with the same --data-dir to reopen it. If no cockpit is active, stop all PortalScope instances and verify the PID before removing the private server.lock record.");
     }
     await unlink(path);
     await writeFile(path, content, { flag: "wx", mode: 0o600 });
@@ -149,6 +156,7 @@ function body(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown
       try { resolveBody(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown); } catch (error) { rejectBody(error); }
     });
     request.on("error", rejectBody);
+    request.on("aborted", () => rejectBody(new OperationError("Request body was interrupted.", 400)));
   });
 }
 async function binaryBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -177,13 +185,91 @@ async function binaryBody(request: IncomingMessage, maxBytes: number): Promise<B
 function sourceParts(value: string): string[] {
   const parts = value.split("/");
   const excluded = /^(?:node_modules|dist|build|coverage|tests|__tests__|test-results|playwright-report)$/i;
-  if (!value || parts.length > 12 || parts.some(part => !/^[A-Za-z0-9_][A-Za-z0-9_. -]{0,99}$/.test(part) ||
+  if (!value || parts.length > 12 || parts.some(part => !/^[A-Za-z0-9_][A-Za-z0-9_. ()-]{0,99}$/.test(part) ||
       /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part) ||
       part.startsWith(".env") || excluded.test(part))) {
     throw new OperationError("Source contains a prohibited path. Choose dedicated site files without dependencies, tests, or hidden files.", 422);
   }
   return parts;
 }
+
+const signInConsoleScript = `
+$ErrorActionPreference = 'Stop'
+$loginArgs = @('login', '--allow-no-subscriptions', '--output', 'none')
+if ($env:PORTALSCOPE_LOGIN_TENANT) { $loginArgs += @('--tenant', $env:PORTALSCOPE_LOGIN_TENANT) }
+try {
+  & $env:PORTALSCOPE_AZ_EXECUTABLE @loginArgs
+  if ($null -eq $LASTEXITCODE) { exit 1 }
+  exit $LASTEXITCODE
+} catch {
+  [Console]::Error.WriteLine('Unable to complete Azure CLI sign-in.')
+  exit 1
+}
+`;
+const signInLauncherScript = `
+$ErrorActionPreference = 'Stop'
+$process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+  '-NoLogo', '-NoProfile', '-EncodedCommand', $env:PORTALSCOPE_LOGIN_COMMAND
+) -PassThru -Wait
+exit $process.ExitCode
+`;
+const pacSignInConsoleScript = `
+$ErrorActionPreference = 'Stop'
+try {
+  & $env:PORTALSCOPE_PAC_EXECUTABLE auth create --environment $env:PORTALSCOPE_PAC_ENVIRONMENT
+  if ($null -eq $LASTEXITCODE) { exit 1 }
+  exit $LASTEXITCODE
+} catch {
+  [Console]::Error.WriteLine('Unable to complete Power Platform CLI sign-in.')
+  exit 1
+}
+`;
+
+export async function runInteractiveAzureCli(az: string, directory?: string, tenantId?: string): Promise<void> {
+  const execute = promisify(execFile);
+  const env = {
+    ...process.env,
+    AZURE_CONFIG_DIR: directory,
+    AZURE_CORE_LOGIN_EXPERIENCE_V2: "off",
+    PORTALSCOPE_AZ_EXECUTABLE: az,
+    PORTALSCOPE_LOGIN_TENANT: tenantId ?? "",
+    PORTALSCOPE_LOGIN_COMMAND: Buffer.from(signInConsoleScript, "utf16le").toString("base64"),
+  };
+  if (process.platform !== "win32") {
+    await execute(az, ["login", "--allow-no-subscriptions", "--output", "none", ...(tenantId ? ["--tenant", tenantId] : [])], { env });
+    return;
+  }
+  await execute("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(signInLauncherScript, "utf16le").toString("base64")], { env, windowsHide: true });
+}
+
+export async function runInteractivePac(pac: string, environment: string): Promise<void> {
+  const execute = promisify(execFile);
+  const env = { ...process.env, PORTALSCOPE_PAC_EXECUTABLE: pac, PORTALSCOPE_PAC_ENVIRONMENT: environment,
+    PORTALSCOPE_LOGIN_COMMAND: Buffer.from(pacSignInConsoleScript, "utf16le").toString("base64") };
+  if (process.platform !== "win32") {
+    await execute(pac, ["auth", "create", "--environment", environment], { env });
+    return;
+  }
+  await execute("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(signInLauncherScript, "utf16le").toString("base64")], { env, windowsHide: true });
+}
+async function signInPac(environment: string): Promise<void> {
+  const pac = await toolPath("pac");
+  if (!pac) throw new OperationError("Install Power Platform CLI before signing in.", 422);
+  try { await runInteractivePac(pac, environment); }
+  catch { throw new OperationError("Power Platform CLI sign-in failed or was cancelled. Retry in a PowerShell console.", 502); }
+}
+
+async function signInAzureCli(directory?: string, tenantId?: string): Promise<void> {
+  const az = await toolPath("az");
+  if (!az) throw new OperationError("Install Azure CLI before signing in.", 422);
+  try { await runInteractiveAzureCli(az, directory, tenantId); }
+  catch {
+    throw new OperationError("Azure CLI sign-in failed or was cancelled. Retry, or use an existing Azure CLI session with access to this environment.", 502);
+  }
+}
+
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   response.end(JSON.stringify(value));
@@ -196,22 +282,24 @@ export interface ServerOptions {
   toolCapabilities?: Capability[];
   // Test seam: replaces the read-only Dataverse site discovery.
   discover?: (connection: Pick<Target, "orgUrl" | "credential" | "tenantId">) => Promise<DiscoveryResult>;
+  // Test seam: replaces interactive Azure CLI sign-in.
+  signIn?: (directory: string | undefined, tenantId?: string) => Promise<void>;
+  signInPac?: (environment: string) => Promise<void>;
 }
 export async function startCockpit(options: ServerOptions) {
   const store = new Store(options.dataDirectory ?? process.env.COCKPIT_DATA_DIR ?? defaultDataDirectory(options.root));
   await store.initialize();
   const instance = await lock(store.directory);
   const release = instance.release;
-  const previousAzureDirectory = process.env.AZURE_CONFIG_DIR;
-  const azureDirectory = previousAzureDirectory ?? join(store.directory, "azure-cli");
-  await mkdir(azureDirectory, { recursive: true, mode: 0o700 });
-  if (!previousAzureDirectory) process.env.AZURE_CONFIG_DIR = azureDirectory;
+  const azureDirectory = process.env.AZURE_CONFIG_DIR;
   const engine = new Engine(store);
-  const sourceImports = new Map<string, { bytes: number; paths: Set<string>; lastActivity: number }>();
+  let signInAttempt: Promise<void> | undefined;
+  let pacSignInAttempt: Promise<void> | undefined;
+  const sourceImports = new Map<string, { bytes: number; paths: Set<string>; uploading: number; lastActivity: number }>();
   async function expireSourceImports() {
     const expiresBefore = Date.now() - 30 * 60 * 1000;
     for (const [id, pending] of sourceImports) {
-      if (pending.lastActivity >= expiresBefore) continue;
+      if (pending.uploading || pending.lastActivity >= expiresBefore) continue;
       await rm(store.sourcePath(id), { recursive: true, force: true });
       sourceImports.delete(id);
     }
@@ -308,6 +396,12 @@ export async function startCockpit(options: ServerOptions) {
             capabilities: [...tools, await engine.runtime.capability()],
             historyDiagnostics: store.historyDiagnostics(),
           });
+          server.requestTimeout = 60_000;
+          server.headersTimeout = 15_000;
+        }
+        if (path === "/api/workspaces" && request.method === "POST") {
+          const input = workspaceInputSchema.parse(await body(request));
+          return json(response, 201, await prepareWorkspace(input));
         }
         if (path === "/api/source-imports" && request.method === "POST") {
           z.object({}).strict().parse(await body(request));
@@ -315,7 +409,7 @@ export async function startCockpit(options: ServerOptions) {
           if (sourceImports.size >= 5) throw new OperationError("Finish or cancel an existing source selection before starting another.", 429);
           const id = randomUUID();
           await mkdir(store.sourcePath(id), { mode: 0o700 });
-          sourceImports.set(id, { bytes: 0, paths: new Set(), lastActivity: Date.now() });
+          sourceImports.set(id, { bytes: 0, paths: new Set(), uploading: 0, lastActivity: Date.now() });
           return json(response, 201, { id });
         }
         const sourceImport = /^\/api\/source-imports\/([a-f0-9-]+)$/.exec(path);
@@ -324,6 +418,7 @@ export async function startCockpit(options: ServerOptions) {
           const pending = sourceImports.get(id);
           if (!pending) throw new OperationError("Source selection was not found or has expired.", 404);
           if (request.method === "DELETE") {
+            if (pending.uploading) throw new OperationError("Wait for source uploads to finish before cancelling.", 409);
             await rm(store.sourcePath(id), { recursive: true, force: true });
             sourceImports.delete(id);
             return json(response, 200, { deleted: true });
@@ -336,18 +431,29 @@ export async function startCockpit(options: ServerOptions) {
               throw new OperationError("Source contains duplicate or conflicting file paths.", 422);
             }
             if (pending.paths.size >= 5000) throw new OperationError("Source exceeds 5,000 files; choose a narrower directory.", 413);
-            const contents = await binaryBody(request, 5 * 1024 * 1024);
-            const stagedBytes = [...sourceImports.values()].reduce((total, entry) => total + entry.bytes, 0);
-            if (stagedBytes + contents.length > 100 * 1024 * 1024) {
-              throw new OperationError("Total source exceeds 100 MiB; choose a narrower directory.", 413);
-            }
-            const directory = store.sourcePath(id);
-            await mkdir(join(directory, ...parts.slice(0, -1)), { recursive: true, mode: 0o700 });
-            await writeFile(join(directory, ...parts), contents, { flag: "wx", mode: 0o600 });
             pending.paths.add(key);
-            pending.bytes += contents.length;
-            pending.lastActivity = Date.now();
-            return json(response, 201, { uploaded: true });
+            pending.uploading++;
+            let reserved = 0;
+            try {
+              const contents = await binaryBody(request, 5 * 1024 * 1024);
+              const stagedBytes = [...sourceImports.values()].reduce((total, entry) => total + entry.bytes, 0);
+              if (stagedBytes + contents.length > 100 * 1024 * 1024) {
+                throw new OperationError("Total source exceeds 100 MiB; choose a narrower directory.", 413);
+              }
+              reserved = contents.length;
+              pending.bytes += reserved;
+              const directory = store.sourcePath(id);
+              await mkdir(join(directory, ...parts.slice(0, -1)), { recursive: true, mode: 0o700 });
+              await writeFile(join(directory, ...parts), contents, { flag: "wx", mode: 0o600 });
+              pending.lastActivity = Date.now();
+              return json(response, 201, { uploaded: true });
+            } catch (error) {
+              pending.paths.delete(key);
+              pending.bytes -= reserved;
+              throw error;
+            } finally {
+              pending.uploading--;
+            }
           }
           throw new OperationError("Method not allowed.", 405);
         }
@@ -512,16 +618,37 @@ export async function startCockpit(options: ServerOptions) {
         }
         if (path === "/api/auth/login" && request.method === "POST") {
           const input = z.object({ confirmed: z.literal(true), tenantId: uuid.optional() }).strict().parse(await body(request));
-          const az = await toolPath("az");
-          if (!az) throw new OperationError("Install Azure CLI before signing in.", 422);
-          const args = ["login", "--allow-no-subscriptions", "--output", "none", ...(input.tenantId ? ["--tenant", input.tenantId] : [])];
-          const execute = promisify(execFile);
-          const options = { timeout: 180000, windowsHide: true, maxBuffer: 1024 * 1024,
-            env: { ...process.env, AZURE_CONFIG_DIR: azureDirectory, AZURE_CORE_LOGIN_EXPERIENCE_V2: "off" } };
-          if (az.toLowerCase().endsWith(".cmd")) {
-            await execute(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${az}" ${args.join(" ")}"`], { ...options, windowsVerbatimArguments: true });
-          } else await execute(az, args, options);
+          if (signInAttempt) throw new OperationError("Azure CLI sign-in is already in progress. Complete or close its window before retrying.", 409);
+          const attempt = (options.signIn ?? signInAzureCli)(azureDirectory, input.tenantId);
+          signInAttempt = attempt;
+          void attempt.then(() => { signInAttempt = undefined; }, () => { signInAttempt = undefined; });
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([attempt, new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new OperationError(
+                "Azure CLI sign-in is still running. Complete or close its window before retrying.", 504)), 180000);
+            })]);
+          } finally {
+            if (timeout) clearTimeout(timeout);
+          }
           return json(response, 200, { signedIn: true, notice: "Azure CLI sign-in completed. No environment changes were made." });
+        }
+        if (path === "/api/auth/pac-login" && request.method === "POST") {
+          const input = z.object({ confirmed: z.literal(true), orgUrl: targetInputSchema.shape.orgUrl }).strict().parse(await body(request));
+          if (pacSignInAttempt) throw new OperationError("Power Platform CLI sign-in is already in progress. Complete or close its window before retrying.", 409);
+          const attempt = (options.signInPac ?? signInPac)(input.orgUrl);
+          pacSignInAttempt = attempt;
+          void attempt.then(() => { pacSignInAttempt = undefined; }, () => { pacSignInAttempt = undefined; });
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([attempt, new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new OperationError(
+                "Power Platform CLI sign-in is still running. Complete or close its window before retrying.", 504)), 180000);
+            })]);
+          } finally {
+            if (timeout) clearTimeout(timeout);
+          }
+          return json(response, 200, { signedIn: true, notice: "Power Platform CLI sign-in completed. Its active authentication profile may have changed." });
         }
         if (path === "/api/targets" && request.method === "POST") {
           const input = targetInputSchema.parse(await body(request));
@@ -529,7 +656,7 @@ export async function startCockpit(options: ServerOptions) {
           let sourcePath = targetInput.sourcePath;
           if (sourceImportId) {
             const pending = sourceImports.get(sourceImportId);
-            if (!pending?.paths.size) throw new OperationError("Select and upload a non-empty source directory.", 422);
+            if (!pending?.paths.size || pending.uploading) throw new OperationError("Finish uploading a non-empty source directory.", 422);
             sourcePath = store.sourcePath(sourceImportId);
           }
           const row = { ...targetInput, ...(sourcePath ? { sourcePath } : {}), id: randomUUID(), createdAt: new Date().toISOString() };
@@ -543,6 +670,7 @@ export async function startCockpit(options: ServerOptions) {
         const managedTarget = /^\/api\/targets\/([a-f0-9-]+)$/.exec(path);
         if (managedTarget && (request.method === "PUT" || request.method === "DELETE")) {
           const id = uuid.parse(managedTarget[1]!);
+          const updateBody = request.method === "PUT" ? await body(request) : undefined;
           return engine.withTargetMutation(id, () => exclusive(async () => {
             const existing = await target(id);
             const missions = await store.missions();
@@ -557,9 +685,9 @@ export async function startCockpit(options: ServerOptions) {
               throw new OperationError("Wait for the target's active mission to finish before editing or deleting it.", 409);
             }
             if (request.method === "PUT") {
-              const update = targetUpdateInputSchema.parse(await body(request));
+              const update = targetUpdateInputSchema.parse(updateBody);
               const { sourceImportId, ...fields } = update;
-              if (sourceImportId && !sourceImports.get(sourceImportId)?.paths.size) {
+              if (sourceImportId && (!sourceImports.get(sourceImportId)?.paths.size || sourceImports.get(sourceImportId)?.uploading)) {
                 throw new OperationError("Select and upload a non-empty replacement source directory.", 422);
               }
               const { id: _id, createdAt: _createdAt, ...existingInput } = existing;
@@ -638,6 +766,37 @@ export async function startCockpit(options: ServerOptions) {
           return json(response, 200, handoff[2] === "revoke" ?
             await engine.revokeHandoff(id, input.approvalId) : await engine.prepareHandoff(id, input.approvalId));
         }
+        const local = /^\/api\/missions\/([a-f0-9-]+)\/local\/(review|apply|verify|complete|commit|remotes|push)$/.exec(path);
+        if (local) {
+          const id = uuid.parse(local[1]!);
+          const inputBody = request.method === "POST" ? await body(request) : undefined;
+          const selected = await mission(id);
+          return engine.withTargetMutation(selected.target.id, () => exclusive(async () => {
+            const row = structuredClone(await mission(id));
+            const action = local[2];
+            if (action === "remotes" && request.method === "GET") return json(response, 200, { remotes: await gitRemotes(row, store) });
+            if (request.method !== "POST") throw new OperationError("Method not allowed.", 405);
+            if (action === "review") {
+              const input = z.object({ confirmed: z.literal(true), planHash: z.string().regex(/^[a-f0-9]{64}$/),
+                settingId: z.string().min(1), columns: z.array(z.string().regex(/^[_a-zA-Z][_a-zA-Z0-9]*$/)).min(1).max(1000) }).strict().parse(inputBody);
+              return json(response, 200, await reviewLocal(row, store, input));
+            }
+            if (action === "apply") {
+              const input = z.object({ confirmed: z.literal(true), planHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(inputBody);
+              return json(response, 200, await applyLocal(row, store, input.planHash));
+            }
+            if (action === "commit") {
+              const input = z.object({ confirmed: z.literal(true), message: z.string().trim().min(1).max(200).refine(value => !/[\r\n]/.test(value)) }).strict().parse(inputBody);
+              return json(response, 200, await commitLocal(row, store, input.message));
+            }
+            if (action === "push") {
+              const input = z.object({ confirmed: z.literal(true), remote: z.string().min(1).max(256) }).strict().parse(inputBody);
+              return json(response, 200, await pushLocal(row, store, input.remote));
+            }
+            z.object({ confirmed: z.literal(true) }).strict().parse(inputBody);
+            return json(response, 200, action === "verify" ? await verifyLocal(row, store) : await completeLocal(row, store));
+          }));
+        }
         match = /^\/api\/missions\/([a-f0-9-]+)\/(approve|resolve|verify|external-verify|evidence|report|cancel)$/.exec(path);
         if (match) {
           const id = uuid.parse(match[1]);
@@ -648,7 +807,11 @@ export async function startCockpit(options: ServerOptions) {
             engine.cancel(id);
             return json(response, 202, { requested: true });
           }
-          if (match[2] === "resolve" && request.method === "POST") return json(response, 200, await engine.resolve(id, resolutionSchema.parse(await body(request))));
+          if (match[2] === "resolve" && request.method === "POST") {
+            const selected = await mission(id);
+            const input = resolutionSchema.parse(await body(request));
+            return engine.withTargetMutation(selected.target.id, () => exclusive(async () => json(response, 200, await engine.resolve(id, input))));
+          }
           if (match[2] === "verify" && request.method === "POST") { await body(request); return json(response, 202, await engine.verify(id)); }
           if (match[2] === "external-verify" && request.method === "POST") {
             const input = z.object({ planHash: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true),
@@ -664,10 +827,10 @@ export async function startCockpit(options: ServerOptions) {
         match = /^\/api\/targets\/([a-f0-9-]+)\/profiles$/.exec(path);
         if (match && request.method === "POST") {
           const targetId = uuid.parse(match[1]!);
+          const input = z.object({ name: z.string().trim().min(1).max(80), roleIds: z.array(uuid).default([]),
+            anonymous: z.boolean().default(false), storageState: z.unknown().optional() }).strict().parse(await body(request));
           return engine.withTargetMutation(targetId, async () => {
             const row = await target(targetId);
-            const input = z.object({ name: z.string().trim().min(1).max(80), roleIds: z.array(uuid).default([]),
-              anonymous: z.boolean().default(false), storageState: z.unknown().optional() }).strict().parse(await body(request));
             const profile = input.storageState !== undefined ? await engine.runtime.importState(row, input.name, input.roleIds, input.storageState) :
               await engine.runtime.capture(row, input.name, input.roleIds, input.anonymous);
             return json(response, 201, profile);
@@ -676,19 +839,19 @@ export async function startCockpit(options: ServerOptions) {
         match = /^\/api\/profiles\/([a-f0-9-]+)\/finish$/.exec(path);
         if (match && request.method === "POST") {
           const profileId = uuid.parse(match[1]!);
+          const input = z.object({ confirmed: z.literal(true), cancel: z.boolean().default(false) }).strict().parse(await body(request));
           const profile = (await store.profiles()).find(row => row.id === profileId);
           if (!profile) throw new OperationError("Profile not found.", 404);
           return engine.withTargetMutation(profile.targetId, async () => {
-            const input = z.object({ confirmed: z.literal(true), cancel: z.boolean().default(false) }).strict().parse(await body(request));
             return json(response, 200, await engine.runtime.finish(profileId, input.cancel));
           });
         }
         match = /^\/api\/targets\/([a-f0-9-]+)\/journeys$/.exec(path);
         if (match && request.method === "POST") {
           const targetId = uuid.parse(match[1]!);
+          const input = journeySchema.parse(await body(request));
           return engine.withTargetMutation(targetId, async () => {
             const row = await target(targetId);
-            const input = journeySchema.parse(await body(request));
             if (!(await store.profiles()).some(profile => profile.id === input.profileId && profile.targetId === row.id)) throw new OperationError("Select a profile belonging to this target.", 422);
             if (row.environment === "prod" && input.steps.some(step => ["click", "fill"].includes(step.action))) throw new OperationError("Production journeys allow navigation/assertions only.", 422);
             if (input.steps.some(step => step.action === "fill" && /password|secret|token/i.test(step.selector))) throw new OperationError("Do not store login credentials in journeys; use private browser sessions.", 422);
@@ -746,7 +909,6 @@ export async function startCockpit(options: ServerOptions) {
   } catch (error) {
     server.close();
     await release();
-    if (!previousAzureDirectory) delete process.env.AZURE_CONFIG_DIR;
     throw error;
   }
   const watcher = setInterval(() => {

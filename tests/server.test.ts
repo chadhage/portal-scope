@@ -3,16 +3,21 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createServer, get as httpGet } from "node:http";
+import { tmpdir } from "node:os";
+import { createServer, get as httpGet, request as httpRequest } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { startCockpit, runningCockpit } from "../cockpit/server.ts";
+import { startCockpit, runningCockpit, runInteractiveAzureCli, runInteractivePac } from "../cockpit/server.ts";
+import { credentialFor, discoverSites } from "../cockpit/collect.ts";
+import { readSource } from "../cockpit/source.ts";
 import type { Mission, Target } from "../cockpit/types.ts";
 
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, signIn?: (directory: string | undefined, tenantId?: string) => Promise<void>,
+  signInPac?: (environment: string) => Promise<void>) {
   const directory = await mkdtemp(resolve(".server-test-"));
   const previous = process.env.AZURE_CONFIG_DIR;
-  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] });
+  const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [],
+    ...(signIn ? { signIn } : {}), ...(signInPac ? { signInPac } : {}) });
   t.after(async () => {
     try { await cockpit.close(); } finally {
       if (previous === undefined) delete process.env.AZURE_CONFIG_DIR;
@@ -29,6 +34,243 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const del = (path: string) => fetch(cockpit.origin + path, { method: "DELETE", headers });
   return { cockpit, directory, headers, get, post, put, del };
 }
+
+test("duplicate concurrent source uploads are rejected without internal errors", async t => {
+  const { cockpit, post, headers } = await fixture(t);
+  const created = await post("/api/source-imports", {});
+  const { id } = await created.json() as { id: string };
+  const upload = () => fetch(`${cockpit.origin}/api/source-imports/${id}?path=page.js`, {
+    method: "PUT", headers: { ...headers, "Content-Type": "application/octet-stream" }, body: Buffer.alloc(100_000),
+  });
+  const results = await Promise.all([upload(), upload(), upload()]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 422, 422]);
+});
+
+test("an incomplete local request does not hold the global write queue", async t => {
+  const { cockpit, post } = await fixture(t);
+  const stalled = httpRequest(`${cockpit.origin}/api/missions/${randomUUID()}/local/verify`, {
+    method: "POST", headers: { Authorization: `Bearer ${cockpit.accessKey}`, "Content-Type": "application/json", "Content-Length": "100" },
+  });
+  stalled.on("error", () => {});
+  stalled.write("{");
+  t.after(() => stalled.destroy());
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const response = await Promise.race([
+    post("/api/environment-assessments", { administrativeInventoryId: randomUUID() }),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("write queue blocked")), 3000)),
+  ]);
+  assert.equal(response.status, 404);
+});
+
+test("damaged private state identifies the record instead of reporting malformed request JSON", async t => {
+  const { directory, get } = await fixture(t);
+  await writeFile(join(directory, "targets.json"), '[{"id":');
+  const response = await get("/api/state");
+  assert.equal(response.status, 500);
+  assert.match((await response.json() as { error: string }).error, /targets\.json.*damaged.*backup/i);
+});
+
+test("a missing UI build is reported with the command that creates it", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "portalscope-unbuilt-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const cockpit = await startCockpit({ root: directory, port: 0, dataDirectory: join(directory, "data"), toolCapabilities: [] });
+  try {
+    const page = await fetch(`${cockpit.origin}/`);
+    assert.equal(page.status, 404);
+    assert.match((await page.json() as { error: string }).error, /npm run build/);
+    assert.equal((await fetch(`${cockpit.origin}/missing.js`)).status, 404);
+  } finally { await cockpit.close(); }
+});
+
+test("damaged lock records give safe manual recovery guidance", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "portalscope-lock-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "server.lock"), "");
+  await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] }),
+    /server\.lock.*damaged.*stop all PortalScope/i);
+});
+
+test("Power Platform CLI sign-in is explicit, environment-bound and serialized", async t => {
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>(resolveReady => { started = resolveReady; });
+  const calls: string[] = [];
+  const { post } = await fixture(t, undefined, async environment => {
+    calls.push(environment);
+    await new Promise<void>(resolveSignIn => { release = resolveSignIn; started(); });
+  });
+  t.after(() => release?.());
+  const orgUrl = "https://fixture.crm.dynamics.com";
+  assert.equal((await post("/api/auth/pac-login", { confirmed: false, orgUrl })).status, 422);
+  const first = post("/api/auth/pac-login", { confirmed: true, orgUrl });
+  await ready;
+  assert.equal((await post("/api/auth/pac-login", { confirmed: true, orgUrl })).status, 409);
+  release();
+  assert.equal((await first).status, 200);
+  assert.deepEqual(calls, [orgUrl]);
+});
+
+test("Windows Power Platform CLI sign-in uses an interactive console", { skip: process.platform !== "win32" }, async t => {
+  const directory = await mkdtemp(resolve(".pac-login-test-"));
+  const previous = process.env.PORTALSCOPE_TEST_FILE;
+  const output = join(directory, "fixture.json");
+  process.env.PORTALSCOPE_TEST_FILE = output;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PORTALSCOPE_TEST_FILE;
+    else process.env.PORTALSCOPE_TEST_FILE = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const command = join(directory, "fixture pac.cmd");
+  await writeFile(command, [
+    "@echo off",
+    'set "PORTALSCOPE_TEST_ARGS=%*"',
+    `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$data = @{ inputRedirected = [Console]::IsInputRedirected; args = $env:PORTALSCOPE_TEST_ARGS }; [IO.File]::WriteAllText($env:PORTALSCOPE_TEST_FILE, ($data | ConvertTo-Json -Compress))"`,
+    "exit /b 0",
+  ].join("\r\n"));
+  await runInteractivePac(command, "https://fixture.crm.dynamics.com");
+  assert.deepEqual(JSON.parse(await readFile(output, "utf8")), {
+    inputRedirected: false, args: "auth create --environment https://fixture.crm.dynamics.com",
+  });
+});
+
+test("workspace preparation requires authentication and uses the selected local directory", async t => {
+  const { cockpit, post } = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "portalscope-api-workspace-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const unauthorized = await fetch(`${cockpit.origin}/api/workspaces`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "existing", directory }),
+  });
+  assert.equal(unauthorized.status, 401);
+  const prepared = await post("/api/workspaces", { kind: "existing", directory });
+  assert.equal(prepared.status, 201);
+  assert.equal((await prepared.json() as { directory: string }).directory, directory);
+  assert.equal((await post("/api/workspaces", { kind: "git", directory: join(directory, "nested"), remote: "https://u:password@example.com/repo" })).status, 422);
+});
+
+test("Azure CLI sign-in uses the configured profile and prevents simultaneous attempts", async t => {
+  let release: (() => void) | undefined;
+  let markStarted!: () => void;
+  const started = new Promise<void>(resolveStarted => { markStarted = resolveStarted; });
+  const calls: { directory: string | undefined; tenantId: string | undefined }[] = [];
+  const { post } = await fixture(t, async (profile, tenantId) => {
+    calls.push({ directory: profile, tenantId });
+    await new Promise<void>(resolveSignIn => { release = resolveSignIn; markStarted(); });
+  });
+  t.after(() => { release?.(); });
+  const tenantId = randomUUID();
+  const first = post("/api/auth/login", { confirmed: true, tenantId });
+  await started;
+  const second = await post("/api/auth/login", { confirmed: true });
+  assert.equal(second.status, 409);
+  assert.ok(release);
+  release();
+  const completed = await first;
+  assert.equal(completed.status, 200);
+  assert.equal((await completed.json() as { signedIn: boolean }).signedIn, true);
+  assert.deepEqual(calls, [{ directory: process.env.AZURE_CONFIG_DIR, tenantId }]);
+});
+
+test("discovery credentials reuse the existing Azure CLI profile without interactive login", { skip: process.platform !== "win32" }, async t => {
+  const directory = await mkdtemp(resolve(".existing-azure-session-"));
+  const previous = { path: process.env.PATH, profile: process.env.AZURE_CONFIG_DIR, output: process.env.PORTALSCOPE_TEST_FILE };
+  t.after(async () => {
+    if (previous.path === undefined) delete process.env.PATH; else process.env.PATH = previous.path;
+    if (previous.profile === undefined) delete process.env.AZURE_CONFIG_DIR; else process.env.AZURE_CONFIG_DIR = previous.profile;
+    if (previous.output === undefined) delete process.env.PORTALSCOPE_TEST_FILE; else process.env.PORTALSCOPE_TEST_FILE = previous.output;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const output = join(directory, "invocation.txt");
+  await writeFile(join(directory, "az.cmd"), [
+    "@echo off",
+    '> "%PORTALSCOPE_TEST_FILE%" echo profile=%AZURE_CONFIG_DIR%',
+    '>> "%PORTALSCOPE_TEST_FILE%" echo args=%*',
+    'echo {"accessToken":"fixture-token","expires_on":4102444800}',
+    "exit /b 0",
+  ].join("\r\n"));
+  process.env.PATH = `${directory};${previous.path ?? ""}`;
+  process.env.PORTALSCOPE_TEST_FILE = output;
+  for (const profile of [undefined, join(directory, "custom-profile")]) {
+    if (profile === undefined) delete process.env.AZURE_CONFIG_DIR; else process.env.AZURE_CONFIG_DIR = profile;
+    const cockpit = await startCockpit({ root: resolve("."), port: 0, dataDirectory: join(directory, "data"), toolCapabilities: [],
+      discover: connection => discoverSites(connection, credentialFor(connection), async (input, init) => {
+        assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture-token");
+        const path = new URL(String(input)).pathname;
+        if (path.includes("mspp_website")) return new Response(null, { status: 404 });
+        if (path.includes("EntityDefinitions")) return Response.json({ EntitySetName: "adx_websites", PrimaryIdAttribute: "adx_websiteid" });
+        assert.ok(path.endsWith("/adx_websites"));
+        return Response.json({ value: [{ adx_websiteid: "fixture-site", adx_name: "Fixture website" }] });
+      }),
+    });
+    try {
+      assert.equal(process.env.AZURE_CONFIG_DIR, profile);
+      const response = await fetch(`${cockpit.origin}/api/sites`, { method: "POST",
+        headers: { Authorization: `Bearer ${cockpit.accessKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ orgUrl: "https://fixture.crm.dynamics.com", credential: "azure-cli" }) });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json() as { sites: unknown }).sites,
+        [{ id: "fixture-site", name: "Fixture website", dataModel: "standard" }]);
+      const invocation = await readFile(output, "utf8");
+      assert.match(invocation, /args="account" "get-access-token" .*"--resource" "https:\/\/fixture\.crm\.dynamics\.com"/i);
+      assert.equal(invocation.split(/\r?\n/)[0], `profile=${profile ?? ""}`);
+    } finally { await cockpit.close(); }
+    assert.equal(process.env.AZURE_CONFIG_DIR, profile);
+  }
+});
+
+test("timed-out Azure CLI sign-in remains locked until the console closes", async t => {
+  let release: (() => void) | undefined;
+  let markStarted!: () => void;
+  let shouldComplete = false;
+  const started = new Promise<void>(resolveStarted => { markStarted = resolveStarted; });
+  const { post } = await fixture(t, async () => {
+    if (shouldComplete) return;
+    await new Promise<void>(resolveSignIn => { release = resolveSignIn; markStarted(); });
+  });
+  t.after(() => { release?.(); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = post("/api/auth/login", { confirmed: true });
+  await started;
+  t.mock.timers.tick(180000);
+  const timedOut = await first;
+  assert.equal(timedOut.status, 504);
+  assert.match((await timedOut.json() as { error: string }).error, /complete or close/i);
+  assert.equal((await post("/api/auth/login", { confirmed: true })).status, 409);
+  assert.ok(release);
+  shouldComplete = true;
+  release();
+  await new Promise(resolveWait => setImmediate(resolveWait));
+  assert.equal((await post("/api/auth/login", { confirmed: true })).status, 200);
+});
+
+test("Windows Azure CLI sign-in runs in a console with the selected profile and tenant", { skip: process.platform !== "win32" }, async t => {
+  const directory = await mkdtemp(resolve(".login-test-"));
+  const previous = process.env.PORTALSCOPE_TEST_FILE;
+  const output = join(directory, "fixture.json");
+  process.env.PORTALSCOPE_TEST_FILE = output;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PORTALSCOPE_TEST_FILE;
+    else process.env.PORTALSCOPE_TEST_FILE = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const command = join(directory, "fixture cli (local).cmd");
+  await writeFile(command, [
+    "@echo off",
+    'set "PORTALSCOPE_TEST_ARGS=%*"',
+    `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$data = @{ inputRedirected = [Console]::IsInputRedirected; outputRedirected = [Console]::IsOutputRedirected; profile = $env:AZURE_CONFIG_DIR; selector = $env:AZURE_CORE_LOGIN_EXPERIENCE_V2; args = $env:PORTALSCOPE_TEST_ARGS }; [IO.File]::WriteAllText($env:PORTALSCOPE_TEST_FILE, ($data | ConvertTo-Json -Compress))"`,
+    "echo WARNING: fixture warning 1>&2",
+    "exit /b 0",
+  ].join("\r\n"));
+  const tenantId = randomUUID();
+  const profile = join(directory, "private profile");
+  await runInteractiveAzureCli(command, profile, tenantId);
+  assert.deepEqual(JSON.parse(await readFile(output, "utf8")), {
+    inputRedirected: false, outputRedirected: false, profile, selector: "off",
+    args: `login --allow-no-subscriptions --output none --tenant ${tenantId}`,
+  });
+  await writeFile(command, "@echo off\r\nexit /b 23\r\n");
+  await assert.rejects(runInteractiveAzureCli(command, profile));
+  await assert.rejects(runInteractiveAzureCli(join(directory, "missing.cmd"), profile));
+});
 
 const targetInput = (environment: "uat" | "prod" = "uat") => ({
   name: "API fixture", environment, orgUrl: "https://fixture.crm.dynamics.com",
@@ -83,9 +325,25 @@ test("local source directory uploads are bounded, path-safe, and attached to the
     headers: { Authorization: headers.Authorization, "Content-Type": "application/octet-stream" },
     body: text,
   });
-  assert.equal((await upload("../outside.js", "bad")).status, 422);
+  for (const path of ["../outside.js", "folder\\outside.js", ".hidden/file.js", "node_modules/file.js",
+    "CON.txt", "folder/name. ", "folder/(..)/outside.js"]) {
+    assert.equal((await upload(path, "bad")).status, 422, path);
+  }
+  const exportPath = "site/weblink-sets/fixture-web-link-set(default)/Fixture-Web-Link-Set(Default).en-US.weblinkset.weblink.yml";
+  assert.equal((await upload(exportPath, "name: fixture")).status, 201);
   assert.equal((await upload("site.js", "fetch('/_api/contacts?$select=firstname')")).status, 201);
   assert.equal((await upload("SITE.JS", "duplicate")).status, 422);
+  assert.equal((await upload("large.js", "x".repeat(5 * 1024 * 1024 + 1))).status, 413);
+  const chunked = await fetch(`${cockpit.origin}/api/source-imports/${id}?path=chunked.js`, {
+    method: "PUT",
+    headers: { Authorization: headers.Authorization, "Content-Type": "application/octet-stream" },
+    body: new ReadableStream({ start(controller) {
+      for (let index = 0; index < 6; index++) controller.enqueue(new Uint8Array(1024 * 1024));
+      controller.close();
+    } }),
+    duplex: "half",
+  } as RequestInit);
+  assert.equal(chunked.status, 413);
 
   const created = await post("/api/targets", {
     ...targetInput(), sourceMode: "local", sourceImportId: id,
@@ -93,6 +351,9 @@ test("local source directory uploads are bounded, path-safe, and attached to the
   assert.equal(created.status, 201);
   const target = await created.json() as Target;
   assert.equal(target.sourcePath, cockpit.store.sourcePath(id));
+  assert.equal(await readFile(join(target.sourcePath!, ...exportPath.split("/")), "utf8"), "name: fixture");
+  const scan = await readSource(target.sourcePath!, []);
+  assert.ok(scan.files.some(file => file.path === join(...exportPath.split("/"))));
   assert.equal(await readFile(join(target.sourcePath!, "site.js"), "utf8"), "fetch('/_api/contacts?$select=firstname')");
   assert.equal((await fetch(`${cockpit.origin}/api/source-imports/${id}`, {
     method: "DELETE", headers,
@@ -348,9 +609,9 @@ test("private launch records reject invalid, unauthenticated and mismatched inst
   const record = JSON.parse(original) as { pid: number; nonce: string; origin: string; accessKey: string };
   try {
     assert.equal((await runningCockpit(directory))?.origin, cockpit.origin);
-    await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] }), /already owns/);
+    await assert.rejects(startCockpit({ root: resolve("."), port: 0, dataDirectory: directory, toolCapabilities: [] }), /recorded PID is running/);
     await writeFile(filename, "{");
-    await assert.rejects(runningCockpit(directory), /invalid/);
+    await assert.rejects(runningCockpit(directory), /damaged/);
     await writeFile(filename, JSON.stringify({ pid: process.pid }));
     await assert.rejects(runningCockpit(directory), /invalid/);
     await writeFile(filename, JSON.stringify({ ...record, origin: "https://example.invalid" }));

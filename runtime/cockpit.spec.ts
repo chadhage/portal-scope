@@ -126,6 +126,7 @@ test("connect dialog keeps submission disabled until required fields and a sourc
     await dialog.getByLabel("Dataverse organization URL").fill("https://fixture.crm.dynamics.com");
     await dialog.getByLabel("Website ID").fill("20000000-0000-4000-8000-000000000001");
     await dialog.getByLabel("Power Pages site URL").fill("https://fixture.powerappsportals.com");
+    await dialog.getByLabel("How will you obtain the source?").selectOption("upload");
     await expect(submit).toBeDisabled();
     await dialog.locator('input[webkitdirectory]').setInputFiles(sourceDirectory);
     await expect(submit).toBeEnabled();
